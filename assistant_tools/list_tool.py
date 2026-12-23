@@ -87,7 +87,7 @@ def _normalize_list_name(name):
         name,
     ).strip()
 
-    return name or "default"
+    return name if any(character.isalnum() for character in name) else ""
 
 
 def _display_name(name):
@@ -145,170 +145,98 @@ def _split_items(text):
     ]
 
 
-def _extract_list_name(text, action=None):
+def parse_list_command(text):
+    """Parse a complete list command once, with no side effects.
+
+    Command verbs are recognized only at the start of the request.
+    Never infer a list name from unmatched text or invent a default.
     """
-    Extract the target list name with action-aware patterns.
-
-    The action-aware handling is important for commands such as:
-
-        remove eggs from my grocery list
-
-    where "eggs" is an item, not part of the list name.
-    """
-
-    normalized = str(text).strip()
-
-    patterns = []
-
-    if action == "add":
-        patterns = [
-            r"\badd\s+.+?\s+to\s+"
-            r"(?:my\s+|the\s+|a\s+)?(.+?)\s+list\b",
-        ]
-
-    elif action == "remove":
-        patterns = [
-            r"\b(?:remove|delete)\s+.+?\s+from\s+"
-            r"(?:my\s+|the\s+|a\s+)?(.+?)\s+list\b",
-        ]
-
-    elif action == "create":
-        patterns = [
-            r"\b(?:create|make)\s+"
-            r"(?:a\s+|my\s+|the\s+)?list\s+"
-            r"(?:called\s+|named\s+)?(.+?)(?:[.!?]|$)",
-            r"\b(?:create|make)\s+"
-            r"(?:a\s+|my\s+|the\s+)?(.+?)\s+list\b",
-        ]
-
-    elif action in {"show", "clear", "delete"}:
-        action_word = {
-            "show": r"(?:show|view|open)",
-            "clear": r"clear",
-            "delete": r"delete",
-        }[action]
-
-        patterns = []
-
-        if action == "show":
-            patterns.append(
-                r"\bwhat(?:['?]s| is)\s+on\s+"
-                r"(?:my\s+|the\s+|a\s+)?"
-                r"(.+?)\s+list\b"
-            )
-
-        patterns.append(
-            rf"\b{action_word}\s+(?:me\s+)?"
-            rf"(?:my\s+|the\s+|a\s+)?(.+?)\s+list\b"
-        )
-
-    # General fallback for simple phrases.
-    patterns.extend(
-        [
-            r"\b(?:my\s+|the\s+)?(.+?)\s+list\b",
-        ]
+    command = str(text).strip().rstrip(".!?").strip()
+    command = re.sub(
+        r"^(?:(?:please|can you|could you|would you)\s+)+",
+        "",
+        command,
+        flags=re.IGNORECASE,
     )
+    command = re.sub(r"[,]?\s+please$", "", command, flags=re.IGNORECASE)
 
-    for pattern in patterns:
-        match = re.search(
-            pattern,
-            normalized,
-            flags=re.IGNORECASE,
-        )
+    if re.fullmatch(
+        r"(?:what\s+lists\s+do\s+i\s+have|"
+        r"(?:show|list|tell)\s+(?:me\s+)?(?:all\s+)?"
+        r"(?:my\s+|the\s+)?lists|"
+        r"what\s+are\s+(?:all\s+)?(?:my\s+|the\s+)?lists)",
+        command,
+        flags=re.IGNORECASE,
+    ):
+        return "show_all", None, []
 
-        if not match:
-            continue
+    # Prefer the explicit "to/from my/the/a ..." delimiter so phrases
+    # like "call to action" and list names like "places to visit" work.
+    item_match = re.fullmatch(
+        r"(?P<verb>add|remove|delete)\s+(?P<body>.+)",
+        command,
+        flags=re.IGNORECASE,
+    )
+    if item_match:
+        verb = item_match["verb"].lower()
+        action = "add" if verb == "add" else "remove"
+        separator = "to" if action == "add" else "from"
+        body = item_match["body"]
+        target_patterns = [
+            rf"(?P<items>.+)\s+{separator}\s+(?P<name>(?:my|the|a|an)\s+.*?)\s+list",
+            rf"(?P<items>.+)\s+{separator}\s+(?P<name>.+?)\s+list",
+        ]
+        if action == "add" or verb == "remove" or re.search(
+            rf"\b{separator}\b", body, flags=re.IGNORECASE
+        ):
+            for pattern in target_patterns:
+                match = re.fullmatch(pattern, body, flags=re.IGNORECASE)
+                if match:
+                    name = _normalize_list_name(match["name"])
+                    items = _split_items(match["items"])
+                    if name and items:
+                        return action, name, items
+                    return None
+            return None
 
-        candidate = match.group(1).strip()
-
-        candidate = re.sub(
-            r"^(?:me\s+|a\s+|my\s+|the\s+)",
-            "",
-            candidate,
-            flags=re.IGNORECASE,
-        )
-
-        name = _normalize_list_name(
-            candidate
-        )
-
-        if name:
-            return name
+    patterns = [
+        (
+            "create",
+            r"(?:create|make)(?:\s+me)?\s+"
+            r"(?:(?:a|an|my|the)\s+)?(?:new\s+)?"
+            r"list\s+(?:called|named)\s+(?P<name>.+)",
+        ),
+        (
+            "create",
+            r"(?:create|make)(?:\s+me)?\s+"
+            r"(?P<name>.+?)\s+list",
+        ),
+        (
+            "show",
+            r"(?:show|view|open|read)(?:\s+me)?\s+"
+            r"(?P<name>.+?)\s+list",
+        ),
+        ("show", r"what(?:['’]s| is)\s+on\s+(?P<name>.+?)\s+list"),
+        ("clear", r"clear\s+(?P<name>.+?)\s+list"),
+        ("delete", r"delete\s+(?P<name>.+?)\s+list"),
+    ]
+    for action, pattern in patterns:
+        match = re.fullmatch(pattern, command, flags=re.IGNORECASE)
+        if match:
+            name = _normalize_list_name(match["name"])
+            # "make a list of ..." is a request for generated content,
+            # not a request to create a persistent list.
+            if action == "create" and (
+                name == "new"
+                or re.match(r"of\s+", name)
+                or re.search(r"\blist\s*(?:,|and\b|then\b)", match["name"], re.I)
+            ):
+                return None
+            if name:
+                return action, name, []
+            return None
 
     return None
-
-
-def _detect_action(text):
-    normalized = str(text).lower()
-
-    if re.search(
-        r"\b(?:create|make)\b",
-        normalized,
-    ):
-        return "create"
-
-    if re.search(
-        r"\badd\b",
-        normalized,
-    ):
-        return "add"
-
-    if re.search(
-        r"\b(?:remove|delete)\b.+\bfrom\b",
-        normalized,
-    ):
-        return "remove"
-
-    if re.search(
-        r"\bclear\b",
-        normalized,
-    ):
-        return "clear"
-
-    if re.search(
-        r"\bdelete\b",
-        normalized,
-    ):
-        return "delete"
-
-    if re.search(
-        r"\b(?:show|view|open|what(?:['?]s| is) on)\b",
-        normalized,
-    ):
-        return "show"
-
-    return "show"
-
-
-def _extract_items(text, action):
-    text = str(text).strip()
-
-    if action == "add":
-        match = re.search(
-            r"\badd\s+(.+?)\s+to\s+",
-            text,
-            flags=re.IGNORECASE,
-        )
-
-        if match:
-            return _split_items(
-                match.group(1)
-            )
-
-    if action == "remove":
-        match = re.search(
-            r"\b(?:remove|delete)\s+(.+?)\s+from\s+",
-            text,
-            flags=re.IGNORECASE,
-        )
-
-        if match:
-            return _split_items(
-                match.group(1)
-            )
-
-    return []
-
 
 
 def _locked_list_operation(function):
@@ -417,24 +345,30 @@ def update_list_item(list_name, old_item, new_item):
     }
 
 
-@_locked_list_operation
 def handle_list_query(text):
-    """
-    Handle a natural-language persistent list request.
-    """
+    """Handle a natural-language request only after a complete parse."""
+    parsed = parse_list_command(text)
+    if parsed is None:
+        return {
+            "success": False,
+            "action": None,
+            "response": (
+                "I couldn't determine the list command. "
+                "Please specify the action and list name."
+            ),
+            "error": "List command not detected.",
+        }
+    return apply_list_operation(*parsed)
 
-    action = _detect_action(
-        text
-    )
 
-    if re.search(
-        r"\b(?:what\s+lists\s+do\s+i\s+have|"
-        r"(?:show|list|tell)\s+(?:me\s+)?(?:all\s+)?"
-        r"(?:my\s+|the\s+)?lists|"
-        r"what\s+are\s+(?:all\s+)?(?:my\s+|the\s+)?lists)\b",
-        str(text),
-        flags=re.IGNORECASE,
-    ):
+@_locked_list_operation
+def apply_list_operation(action, list_name=None, items=()):
+    """Apply an explicit operation to literal names and item values.
+
+    Both natural-language and structured API requests share this
+    storage path; only the former passes through the command parser.
+    """
+    if action == "show_all":
         lists = _load_lists()
         names = sorted(lists)
         if len(names) == 1:
@@ -461,20 +395,25 @@ def handle_list_query(text):
             "error": None,
         }
 
-    list_name = _extract_list_name(
-        text,
-        action=action,
-    )
+    list_name = _normalize_list_name(list_name) if list_name is not None else ""
 
-    if list_name is None:
+    if action not in {"create", "show", "add", "remove", "clear", "delete"}:
         return {
             "success": False,
             "action": action,
-            "response": (
-                "I couldn't determine which list you meant."
-            ),
+            "response": "I couldn't determine the list action.",
+            "error": "Invalid list action.",
+        }
+
+    if not list_name:
+        return {
+            "success": False,
+            "action": action,
+            "response": "Please specify a list name.",
             "error": "List name not detected.",
         }
+
+    items = [str(item).strip() for item in items if str(item).strip()]
 
     lists = _load_lists()
 
@@ -522,11 +461,6 @@ def handle_list_query(text):
 
     if action == "add":
 
-        items = _extract_items(
-            text,
-            action,
-        )
-
         if not items:
             return {
                 "success": False,
@@ -539,7 +473,16 @@ def handle_list_query(text):
             }
 
         if list_name not in lists:
-            lists[list_name] = []
+            return {
+                "success": False,
+                "action": action,
+                "list_name": list_name,
+                "response": (
+                    f"I couldn't find your {display_name} list. "
+                    f"Please create it first."
+                ),
+                "error": "List does not exist.",
+            }
 
         added = []
 
@@ -601,11 +544,6 @@ def handle_list_query(text):
                 ),
                 "error": "List does not exist.",
             }
-
-        items = _extract_items(
-            text,
-            action,
-        )
 
         if not items:
             return {

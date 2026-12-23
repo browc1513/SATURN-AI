@@ -10,7 +10,11 @@ from assistant_tools.alarm_tones import (
     list_alarm_tones,
     resolve_alarm_tone,
 )
-from assistant_tools.list_tool import get_all_lists, update_list_item
+from assistant_tools.list_tool import (
+    apply_list_operation,
+    get_all_lists,
+    update_list_item,
+)
 from core.saturn_instance import get_saturn
 from voice.speech_format import to_speech_text
 
@@ -201,34 +205,36 @@ def get_lists():
     }
 
 
+def _run_list_operation(action, list_name, items=()):
+    """Use explicit parameters instead of interpolating chat commands."""
+    try:
+        data = apply_list_operation(action, list_name, items)
+    except Exception as exc:
+        raise HTTPException(
+            status_code=500,
+            detail=f"S.A.T.U.R.N. list operation failed: {exc}",
+        ) from exc
+
+    # Preserve the API response shape expected by the existing PWA.
+    result = {
+        "success": data["success"],
+        "domain": "lists",
+        "response": data["response"],
+        "data": data,
+    }
+    if "speech_text" in data:
+        result["speech_text"] = data["speech_text"]
+    return {"success": data["success"], "result": result}
+
+
 @app.post("/api/lists")
 def create_list(request: ListCreateRequest):
-    result = run_saturn_query(
-        f"create a {request.name} list"
-    )
-
-    return {
-        "success": result.get(
-            "success",
-            False,
-        ),
-        "result": result,
-    }
+    return _run_list_operation("create", request.name)
 
 
 @app.get("/api/lists/{list_name}")
 def get_list(list_name: str):
-    result = run_saturn_query(
-        f"show my {list_name} list"
-    )
-
-    return {
-        "success": result.get(
-            "success",
-            False,
-        ),
-        "result": result,
-    }
+    return _run_list_operation("show", list_name)
 
 
 @app.post("/api/lists/{list_name}/items")
@@ -236,17 +242,7 @@ def add_list_item(
     list_name: str,
     request: ListItemRequest,
 ):
-    result = run_saturn_query(
-        f"add {request.item} to my {list_name} list"
-    )
-
-    return {
-        "success": result.get(
-            "success",
-            False,
-        ),
-        "result": result,
-    }
+    return _run_list_operation("add", list_name, [request.item])
 
 
 @app.patch("/api/lists/{list_name}/items/{item}")
@@ -271,47 +267,17 @@ def remove_list_item(
     list_name: str,
     item: str,
 ):
-    result = run_saturn_query(
-        f"remove {item} from my {list_name} list"
-    )
-
-    return {
-        "success": result.get(
-            "success",
-            False,
-        ),
-        "result": result,
-    }
+    return _run_list_operation("remove", list_name, [item])
 
 
 @app.delete("/api/lists/{list_name}/items")
 def clear_list(list_name: str):
-    result = run_saturn_query(
-        f"clear my {list_name} list"
-    )
-
-    return {
-        "success": result.get(
-            "success",
-            False,
-        ),
-        "result": result,
-    }
+    return _run_list_operation("clear", list_name)
 
 
 @app.delete("/api/lists/{list_name}")
 def delete_list(list_name: str):
-    result = run_saturn_query(
-        f"delete my {list_name} list"
-    )
-
-    return {
-        "success": result.get(
-            "success",
-            False,
-        ),
-        "result": result,
-    }
+    return _run_list_operation("delete", list_name)
 
 
 # ============================================================

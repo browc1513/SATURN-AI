@@ -61,6 +61,7 @@ def test_list_display_and_speech(isolated_lists, command, display, spoken):
 
 
 def test_add_and_remove_confirmations(isolated_lists):
+    list_tool.handle_list_query("create a grocery list")
     added = list_tool.handle_list_query(
         "add milk, eggs, and bread to my grocery list"
     )
@@ -71,6 +72,7 @@ def test_add_and_remove_confirmations(isolated_lists):
 
 
 def test_query_api_preserves_numbered_display_and_natural_speech(isolated_lists):
+    list_tool.handle_list_query("create a grocery list")
     list_tool.handle_list_query("add milk and eggs to my grocery list")
     result = saturn_api.query_saturn(
         saturn_api.QueryRequest(text="show my grocery list")
