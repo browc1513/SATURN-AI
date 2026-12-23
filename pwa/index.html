@@ -27,7 +27,7 @@
 
     <link
         rel="stylesheet"
-        href="/app/style.css?v=10"
+        href="/app/style.css?v=11"
     >
 </head>
 
@@ -97,6 +97,18 @@
                 </button>
 
                 <button
+                    id="matrix-button"
+                    class="dashboard-card"
+                    type="button"
+                >
+                    <span class="card-icon">▦</span>
+                    <span>
+                        <strong>Eisenhower Matrix</strong>
+                        <small>Prioritize tasks by urgency and importance</small>
+                    </span>
+                </button>
+
+                <button
                     id="chat-button"
                     class="dashboard-card"
                     type="button"
@@ -110,6 +122,27 @@
                 </button>
 
             </section>
+        </section>
+
+        <section id="matrix-view" class="view hidden">
+            <div class="view-heading">
+                <button id="matrix-back-button" class="back-button" type="button">← Back</button>
+                <h2>Eisenhower Matrix</h2>
+            </div>
+            <form id="matrix-create-form" class="create-list-form">
+                <input id="matrix-name" class="item-input" maxlength="100"
+                    placeholder="New matrix name..." aria-label="New matrix name" required>
+                <button class="add-item-button" type="submit">Create Matrix</button>
+            </form>
+            <p id="matrix-status" role="status" aria-live="polite"></p>
+            <div id="matrix-content" class="hidden">
+                <div class="matrix-toolbar">
+                    <select id="matrix-select" class="item-input" aria-label="Select matrix"></select>
+                    <button id="matrix-rename" class="list-control-button" type="button">Rename</button>
+                    <button id="matrix-delete" class="list-control-button delete-list-button" type="button">Delete Matrix</button>
+                </div>
+                <div id="matrix-grid" class="matrix-grid"></div>
+            </div>
         </section>
 
         <section
@@ -328,6 +361,7 @@
 
     </main>
 
-    <script src="/app/app.js?v=10"></script>
+    <script src="/app/app.js?v=11"></script>
+    <script src="/app/eisenhower.js?v=11"></script>
 </body>
 </html>

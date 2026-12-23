@@ -580,3 +580,56 @@ h1 {
         padding: 12px;
     }
 }
+
+/* Eisenhower matrix */
+.matrix-toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px;
+    margin-bottom: 16px;
+}
+
+.matrix-toolbar select { min-width: 140px; }
+
+.matrix-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 14px;
+}
+
+.matrix-quadrant {
+    background: #111827;
+    border: 1px solid #334155;
+    border-top: 4px solid var(--quadrant-color);
+    border-radius: 14px;
+    padding: 16px;
+    min-width: 0;
+}
+
+.matrix-quadrant h3 {
+    margin: 0 0 4px;
+    color: var(--quadrant-color);
+}
+
+.matrix-quadrant p { color: #94a3b8; margin: 0 0 16px; font-size: .85rem; }
+.matrix-task-list { list-style: none; margin: 0; padding: 0; }
+.matrix-task { padding: 10px 0; border-bottom: 1px solid #273449; }
+.matrix-task label { display: flex; align-items: flex-start; gap: 9px; overflow-wrap: anywhere; }
+.matrix-task input[type="checkbox"] { flex-shrink: 0; accent-color: #22c55e; }
+.matrix-task.completed .matrix-task-text { text-decoration: line-through; color: #94a3b8; }
+.matrix-task-controls { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0 0 24px; }
+.matrix-task-controls select, .matrix-task-controls button { font-size: .8rem; padding: 6px; }
+.matrix-task-controls select { flex: 0 1 auto; }
+.matrix-quadrant .add-item-form { gap: 6px; }
+.matrix-quadrant .add-item-button { padding: 8px 10px; }
+#matrix-status { color: #94a3b8; min-height: 1em; }
+#matrix-status.error-message { color: #fca5a5; }
+
+@media (max-width: 480px) {
+    .matrix-grid { gap: 8px; }
+    .matrix-quadrant { padding: 9px; }
+    .matrix-quadrant .add-item-form { flex-wrap: wrap; }
+    .matrix-quadrant .add-item-form input { flex-basis: 100%; }
+    .matrix-task-controls { margin-left: 0; }
+    .matrix-quadrant h3 { font-size: .95rem; }
+}
