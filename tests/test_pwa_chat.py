@@ -1,3 +1,4 @@
+import re
 from pathlib import Path
 
 
@@ -53,17 +54,15 @@ def test_chat_renders_response_as_text():
     assert "innerHTML = message" not in javascript
 
 
-def test_service_worker_uses_v10_cache():
+def test_service_worker_uses_versioned_cache():
     service_worker = read_pwa_file(
         "service-worker.js"
     )
 
-    assert 'CACHE_NAME = "saturn-pwa-v10"' in (
-        service_worker
-    )
+    assert re.search(r'CACHE_NAME = "saturn-pwa-v\d+"', service_worker)
 
 
-def test_pwa_assets_use_matching_v10_cache_urls():
+def test_pwa_assets_use_matching_cache_urls():
     index = Path(
         "pwa/index.html"
     ).read_text(encoding="utf-8")
@@ -72,11 +71,14 @@ def test_pwa_assets_use_matching_v10_cache_urls():
         "pwa/service-worker.js"
     ).read_text(encoding="utf-8")
 
-    assert 'href="/app/style.css?v=10"' in index
-    assert 'src="/app/app.js?v=10"' in index
-    assert 'saturn-pwa-v10' in worker
-    assert '"/app/style.css?v=10"' in worker
-    assert '"/app/app.js?v=10"' in worker
+    version = re.search(r'CACHE_NAME = "saturn-pwa-v(\d+)"', worker).group(1)
+    assert f'href="/app/style.css?v={version}"' in index
+    assert f'src="/app/app.js?v={version}"' in index
+    assert f'saturn-pwa-v{version}' in worker
+    assert f'"/app/style.css?v={version}"' in worker
+    assert f'"/app/app.js?v={version}"' in worker
+    assert f'src="/app/eisenhower.js?v={version}"' in index
+    assert f'"/app/eisenhower.js?v={version}"' in worker
     assert (
         'fetch(event.request, { cache: "no-store" })'
         in worker

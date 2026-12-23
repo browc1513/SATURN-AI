@@ -2,7 +2,7 @@ from pathlib import Path
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from api.eisenhower_api import router as eisenhower_router
 from assistant_tools.alarm_tones import (
@@ -65,11 +65,25 @@ class ListCreateRequest(BaseModel):
 
 
 class ListItemRequest(BaseModel):
-    item: str
+    item: str | None = None
+    items: list[str] | None = Field(default=None, min_length=1, max_length=100)
+
+    @model_validator(mode="after")
+    def validate_items(self):
+        if (self.item is None) == (self.items is None):
+            raise ValueError("Provide either item or items, not both.")
+        values = [self.item] if self.item is not None else self.items
+        if any(not value.strip() for value in values):
+            raise ValueError("List items cannot be empty.")
+        return self
 
 
 class ListItemUpdateRequest(BaseModel):
     item: str = Field(min_length=1, max_length=500)
+
+
+class ListItemEditRequest(ListItemUpdateRequest):
+    old_item: str = Field(min_length=1)
 
 
 class AlarmCreateRequest(BaseModel):
@@ -242,10 +256,17 @@ def add_list_item(
     list_name: str,
     request: ListItemRequest,
 ):
-    return _run_list_operation("add", list_name, [request.item])
+    items = [request.item] if request.item is not None else request.items
+    return _run_list_operation("add", list_name, items)
 
 
-@app.patch("/api/lists/{list_name}/items/{item}")
+@app.patch("/api/lists/{list_name}/items")
+def edit_list_item_by_value(list_name: str, request: ListItemEditRequest):
+    result = update_list_item(list_name, request.old_item, request.item)
+    return {"success": result["success"], "result": result}
+
+
+@app.patch("/api/lists/{list_name}/items/{item:path}")
 def edit_list_item(
     list_name: str,
     item: str,
@@ -262,7 +283,16 @@ def edit_list_item(
     }
 
 
-@app.delete("/api/lists/{list_name}/items/{item}")
+class ListItemRemoveRequest(BaseModel):
+    item: str = Field(min_length=1)
+
+
+@app.post("/api/lists/{list_name}/items/remove")
+def remove_list_item_by_value(list_name: str, request: ListItemRemoveRequest):
+    return _run_list_operation("remove", list_name, [request.item])
+
+
+@app.delete("/api/lists/{list_name}/items/{item:path}")
 def remove_list_item(
     list_name: str,
     item: str,

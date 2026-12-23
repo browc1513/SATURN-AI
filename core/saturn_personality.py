@@ -1143,7 +1143,10 @@ class SATURN:
         # Complete list commands outrank keywords inside item text.
         # Incomplete commands are handled by the ordinary list-domain
         # fallback below, which cannot perform mutations.
-        from assistant_tools.list_tool import parse_list_command
+        from assistant_tools.list_tool import (
+            is_list_command_attempt,
+            parse_list_command,
+        )
 
         if parse_list_command(text) is not None:
             return "lists"
@@ -1347,39 +1350,7 @@ class SATURN:
         # List routing
         # --------------------------------------------------------
 
-        list_keywords = [
-            "list",
-            "lists",
-            "grocery list",
-            "shopping list",
-            "todo list",
-            "to-do list",
-            "checklist",
-        ]
-
-        list_action_patterns = [
-            r"\bcreate\s+(?:a\s+|my\s+)?[a-z0-9 _-]*list\b",
-            r"\bmake\s+(?:a\s+|my\s+)?[a-z0-9 _-]*list\b",
-            r"\bshow\s+(?:me\s+)?(?:my\s+)?[a-z0-9 _-]*list\b",
-            r"\badd\b.+\bto\b.+\blist\b",
-            r"\bremove\b.+\bfrom\b.+\blist\b",
-            r"\bdelete\b.+\bfrom\b.+\blist\b",
-            r"\bclear\b.+\blist\b",
-        ]
-
-        if (
-            self._contains_any_keyword(
-                normalized,
-                list_keywords,
-            )
-            or any(
-                re.search(
-                    pattern,
-                    normalized,
-                )
-                for pattern in list_action_patterns
-            )
-        ):
+        if is_list_command_attempt(text):
             return "lists"
 
         # --------------------------------------------------------

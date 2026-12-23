@@ -1,3 +1,4 @@
+import re
 from pathlib import Path
 
 
@@ -70,7 +71,7 @@ def test_alarm_view_loads_alarms_and_tones():
     assert "loadAlarmTones()," in script
 
 
-def test_pwa_uses_atomic_v10_assets():
+def test_pwa_uses_atomic_versioned_assets():
     index = read_pwa_file(
         "index.html"
     )
@@ -78,8 +79,9 @@ def test_pwa_uses_atomic_v10_assets():
         "service-worker.js"
     )
 
-    assert 'href="/app/style.css?v=10"' in index
-    assert 'src="/app/app.js?v=10"' in index
-    assert 'CACHE_NAME = "saturn-pwa-v10"' in worker
-    assert '"/app/style.css?v=10"' in worker
-    assert '"/app/app.js?v=10"' in worker
+    version = re.search(r'CACHE_NAME = "saturn-pwa-v(\d+)"', worker).group(1)
+    assert f'href="/app/style.css?v={version}"' in index
+    assert f'src="/app/app.js?v={version}"' in index
+    assert f'CACHE_NAME = "saturn-pwa-v{version}"' in worker
+    assert f'"/app/style.css?v={version}"' in worker
+    assert f'"/app/app.js?v={version}"' in worker
