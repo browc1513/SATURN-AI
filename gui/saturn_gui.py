@@ -17,6 +17,8 @@ sys.path.append(PROJECT_ROOT)
 from gui.analysis_panel import open_analysis_panel
 from core.saturn_instance import get_saturn
 from voice.speech_to_text import listen_once
+from voice.speech_format import spoken_response
+from voice.conversation_control import load_voice_timing
 from voice.text_to_speech import (
     speak_async,
     set_voice_enabled,
@@ -64,7 +66,7 @@ def process_query(query):
         )
 
         speak_async(
-            result.get("speech_text", response)
+            spoken_response(result)
         )
 
     except Exception as error:
@@ -129,7 +131,15 @@ def _push_to_talk_worker():
     Perform speech recognition away from Tkinter's GUI thread.
     """
 
-    result = listen_once()
+    timing = load_voice_timing()
+    result = listen_once(
+        timeout=timing["command_timeout"],
+        phrase_time_limit=timing["command_phrase_limit"],
+        **{key: timing[key] for key in (
+            "pause_threshold", "phrase_threshold",
+            "non_speaking_duration", "ambient_duration",
+        )},
+    )
 
     root.after(
         0,

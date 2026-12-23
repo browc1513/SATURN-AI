@@ -6,6 +6,7 @@ conversation flow to be tested silently on any development computer.
 """
 
 import os
+import math
 
 
 DEFAULT_COMMAND_TIMEOUT = 10.0
@@ -22,7 +23,7 @@ FOLLOW_UP_ACTIONS = {
 }
 
 CONVERSATIONAL_FOLLOW_UP_DOMAINS = {
-    "conversation",
+    "conversation", "web", "math", "time", "weather", "veterinary",
 }
 
 
@@ -46,7 +47,7 @@ def _positive_seconds(
             f"{variable} must be a positive number."
         ) from error
 
-    if value <= 0:
+    if not math.isfinite(value) or value <= 0:
         raise ValueError(
             f"{variable} must be a positive number."
         )
@@ -62,7 +63,7 @@ def load_voice_timing(environment=None):
     if environment is None:
         environment = os.environ
 
-    return {
+    timing = {
         "command_timeout": _positive_seconds(
             environment,
             "SATURN_VOICE_COMMAND_TIMEOUT",
@@ -104,6 +105,25 @@ def load_voice_timing(environment=None):
             DEFAULT_AMBIENT_DURATION,
         ),
     }
+    if timing["non_speaking_duration"] > timing["pause_threshold"]:
+        raise ValueError("Non-speaking duration cannot exceed the pause threshold.")
+    if timing["phrase_threshold"] > min(
+        timing["command_phrase_limit"], timing["follow_up_phrase_limit"]
+    ):
+        raise ValueError("Phrase threshold cannot exceed phrase limits.")
+    return timing
+
+
+def load_follow_up_limit(environment=None):
+    environment = os.environ if environment is None else environment
+    raw = environment.get("SATURN_VOICE_MAX_FOLLOW_UP_TURNS", "8")
+    try:
+        value = int(raw)
+    except (TypeError, ValueError) as error:
+        raise ValueError("SATURN_VOICE_MAX_FOLLOW_UP_TURNS must be an integer 1–50.") from error
+    if not 1 <= value <= 50:
+        raise ValueError("SATURN_VOICE_MAX_FOLLOW_UP_TURNS must be an integer 1–50.")
+    return value
 
 
 def should_listen_for_follow_up(result):
@@ -119,17 +139,21 @@ def should_listen_for_follow_up(result):
     if not isinstance(result, dict):
         return False
 
+    data = result.get("data")
+    if isinstance(data, dict):
+        if data.get("follow_up_required") is True:
+            return bool(result.get("success") or data.get("action") == "clarify_list")
+
     if not result.get("success"):
         return False
 
-    data = result.get("data")
-
     if isinstance(data, dict):
-        if data.get("follow_up_required") is True:
-            return True
-
         if data.get("action") in FOLLOW_UP_ACTIONS:
             return True
+        # Lists can stay open for contextual follow-up, but alarm,
+        # reboot and other control workflows end after final actions.
+        if result.get("domain") == "lists":
+            return data.get("action") in {"show", "show_all", "add", "remove", "update"}
 
     return (
         result.get("domain")

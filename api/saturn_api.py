@@ -1,4 +1,6 @@
 from pathlib import Path
+import threading
+from core.cancellation import CancellationToken, cancellation_scope
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
@@ -16,7 +18,7 @@ from assistant_tools.list_tool import (
     update_list_item,
 )
 from core.saturn_instance import get_saturn
-from voice.speech_format import to_speech_text
+from voice.speech_format import spoken_response
 
 
 app = FastAPI(
@@ -58,6 +60,18 @@ class QueryRequest(BaseModel):
         default=None,
         max_length=128,
     )
+
+
+    request_id: str | None = Field(default=None, min_length=1, max_length=128)
+
+
+class QueryCancelRequest(BaseModel):
+    session_id: str = Field(min_length=1, max_length=128)
+    request_id: str = Field(min_length=1, max_length=128)
+
+
+_active_queries = {}
+_active_queries_lock = threading.Lock()
 
 
 class ListCreateRequest(BaseModel):
@@ -185,10 +199,25 @@ def health():
 
 @app.post("/api/query")
 def query_saturn(request: QueryRequest):
-    result = run_saturn_query(
-        request.text,
-        session_id=request.session_id,
-    )
+    if request.request_id is None:
+        result = run_saturn_query(request.text, session_id=request.session_id)
+    else:
+        if not request.session_id or not request.session_id.strip():
+            raise HTTPException(400, "Cancellable requests require a session ID.")
+        key = (request.session_id, request.request_id)
+        token = CancellationToken()
+        with _active_queries_lock:
+            if key in _active_queries:
+                raise HTTPException(409, "Request is already active.")
+            if len(_active_queries) >= 128:
+                raise HTTPException(503, "Too many active requests.")
+            _active_queries[key] = token
+        try:
+            with cancellation_scope(token):
+                result = run_saturn_query(request.text, session_id=request.session_id)
+        finally:
+            with _active_queries_lock:
+                _active_queries.pop(key, None)
 
     display_text = result.get("response", "")
 
@@ -197,8 +226,17 @@ def query_saturn(request: QueryRequest):
         "query": request.text.strip(),
         "result": result,
         "display_text": display_text,
-        "speech_text": to_speech_text(result.get("speech_text", display_text)),
+        "speech_text": spoken_response(result),
     }
+
+
+@app.post("/api/query/cancel")
+def cancel_query(request: QueryCancelRequest):
+    with _active_queries_lock:
+        token = _active_queries.get((request.session_id, request.request_id))
+    if token is not None:
+        token.cancel()
+    return {"success": True, "found": token is not None}
 
 
 # ============================================================

@@ -2,11 +2,14 @@
 
 import re
 
+from core.cancellation import checkpoint
+
 from assistant_tools.web_access import WebAccessError, read_public_page
 from assistant_tools.web_search import WebSearchError, search_web
 
 
 def handle_web_read(text):
+    checkpoint()
     text = str(text)
 
     search = re.fullmatch(
@@ -25,6 +28,7 @@ def handle_web_read(text):
                 "data": None,
             }
 
+        checkpoint()
         if not results:
             response = "I found no web results."
         else:
@@ -57,6 +61,7 @@ def handle_web_read(text):
             "data": None,
         }
 
+    checkpoint()
     excerpt = page["text"][:700].strip()
     return {
         "success": True,

@@ -5,6 +5,7 @@ from datetime import datetime, timezone
 from urllib.parse import urlsplit
 
 from ai_models.ollama_client import OllamaError
+from core.cancellation import checkpoint
 from assistant_tools.web_access import WebAccessError, read_public_page
 from assistant_tools.web_search import WebSearchError, search_web
 
@@ -84,6 +85,7 @@ def _page_publication_date(text):
 def maybe_answer_with_web(question, model, system_prompt="", history=None):
     """Return a sourced result, or None for an ordinary model reply."""
 
+    checkpoint()
     question = str(question).strip()
     if not question or model is None or not _may_need_web(question):
         return None
@@ -94,6 +96,7 @@ def maybe_answer_with_web(question, model, system_prompt="", history=None):
         return _failure(
             "I couldn't decide whether this question needs web sources."
         )
+    checkpoint()
     decision = decision.strip().upper()
     if decision == "CHAT":
         return None
@@ -114,6 +117,7 @@ def maybe_answer_with_web(question, model, system_prompt="", history=None):
         return _failure(
             "I couldn't reach local search, so I can't verify an answer right now."
         )
+    checkpoint()
     if not results:
         return _failure("I couldn't find sources for that question.")
 
@@ -122,6 +126,7 @@ def maybe_answer_with_web(question, model, system_prompt="", history=None):
 
     def collect(items, limit):
         for result in items:
+            checkpoint()
             if len(sources) >= limit:
                 break
             url = result["url"]
@@ -138,6 +143,7 @@ def maybe_answer_with_web(question, model, system_prompt="", history=None):
             except WebAccessError:
                 continue
 
+            checkpoint()
             excerpt = page["text"][:3500].strip()
             if len(excerpt) < 80:
                 continue
@@ -157,6 +163,7 @@ def maybe_answer_with_web(question, model, system_prompt="", history=None):
             })
 
     collect(results, limit=5)
+    checkpoint()
 
     recent_year = datetime.now(timezone.utc).year - 1
     def has_recent_source():
@@ -176,6 +183,7 @@ def maybe_answer_with_web(question, model, system_prompt="", history=None):
         ).strip(" ?.!")
         if topic:
             try:
+                checkpoint()
                 retry = search_web(
                     f"{topic} {datetime.now(timezone.utc).year} "
                     "plasma paper arxiv html"
@@ -184,6 +192,7 @@ def maybe_answer_with_web(question, model, system_prompt="", history=None):
                 retry = []
             collect(retry, limit=10)
 
+    checkpoint()
     if not sources:
         return _failure(
             "Search found results, but I couldn't read the pages to verify an answer.",
@@ -246,6 +255,7 @@ def maybe_answer_with_web(question, model, system_prompt="", history=None):
             "I found sources but couldn't produce an answer.", sources
         )
 
+    checkpoint()
     citations = {int(n) for n in re.findall(r"\[(\d+)\]", answer)}
     allowed = {source["id"] for source in sources}
     if not answer or not citations or not citations.issubset(allowed):

@@ -7,6 +7,8 @@ import ssl
 from html.parser import HTMLParser
 from urllib.parse import urljoin, urlsplit
 
+from core.cancellation import checkpoint, interruptible_connection
+
 
 class WebAccessError(ValueError):
     """The requested page cannot be safely retrieved."""
@@ -86,34 +88,41 @@ def read_public_page(url, allowed_domains=None, max_bytes=262144, max_redirects=
         raise ValueError("Invalid retrieval limits.")
     current = url
     for hop in range(max_redirects + 1):
+        checkpoint()
         host, ip = validate_public_url(current, allowed_domains)
+        checkpoint()
         parsed = urlsplit(current)
         path = parsed.path or "/"
         if parsed.query:
             path += "?" + parsed.query
         conn = _PinnedHTTPS(host, ip, timeout)
+        response = None
         try:
-            conn.request("GET", path, headers={"User-Agent": "SATURN/1.0", "Accept": "text/html", "Accept-Encoding": "identity"})
-            response = conn.getresponse()
-            if response.status in (301, 302, 303, 307, 308):
-                destination = response.getheader("Location")
-                if not destination or hop == max_redirects:
-                    raise WebAccessError("Redirect limit reached or location missing.")
-                current = urljoin(current, destination)
-                continue
-            if response.status != 200:
-                raise WebAccessError(f"Page returned HTTP {response.status}.")
-            if response.getheader("Content-Type", "").split(";", 1)[0].strip().lower() not in {"text/html", "application/xhtml+xml"}:
-                raise WebAccessError("Only HTML pages are supported.")
-            if response.getheader("Content-Encoding", "identity").lower() != "identity":
-                raise WebAccessError("Compressed pages are not supported.")
-            data = response.read(max_bytes + 1)
-            if len(data) > max_bytes:
-                raise WebAccessError("Page exceeds the size limit.")
+            with interruptible_connection(conn):
+                conn.request("GET", path, headers={"User-Agent": "SATURN/1.0", "Accept": "text/html", "Accept-Encoding": "identity"})
+                response = conn.getresponse()
+                if response.status in (301, 302, 303, 307, 308):
+                    destination = response.getheader("Location")
+                    if not destination or hop == max_redirects:
+                        raise WebAccessError("Redirect limit reached or location missing.")
+                    current = urljoin(current, destination)
+                    continue
+                if response.status != 200:
+                    raise WebAccessError(f"Page returned HTTP {response.status}.")
+                if response.getheader("Content-Type", "").split(";", 1)[0].strip().lower() not in {"text/html", "application/xhtml+xml"}:
+                    raise WebAccessError("Only HTML pages are supported.")
+                if response.getheader("Content-Encoding", "identity").lower() != "identity":
+                    raise WebAccessError("Compressed pages are not supported.")
+                data = response.read(max_bytes + 1)
+                if len(data) > max_bytes:
+                    raise WebAccessError("Page exceeds the size limit.")
         except (OSError, ssl.SSLError, http.client.HTTPException) as exc:
             raise WebAccessError("Page retrieval failed.") from exc
         finally:
+            if response is not None and hasattr(response, "close"):
+                response.close()
             conn.close()
+        checkpoint()
         parser = _Text()
         parser.feed(data.decode("utf-8", errors="replace"))
         content = "\n".join(" ".join(line.split()) for line in "".join(parser.parts).splitlines() if line.strip())

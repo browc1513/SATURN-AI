@@ -5,6 +5,9 @@ import re
 import threading
 import time
 
+from core.cancellation import QueryCancelled, cancelled_result, checkpoint
+from core.list_clarification import ListClarifications
+
 from ai_models.conversation_memory import (
     ConversationMemory,
 )
@@ -36,6 +39,7 @@ class SATURN:
             max_turns=6
         )
         self.reboot_controller = RebootController()
+        self.list_clarifications = ListClarifications()
 
         self.load_config(config_path)
         self._configure_personal_memory()
@@ -461,7 +465,16 @@ class SATURN:
     # CENTRAL LANGUAGE USER INTERFACE
     # ============================================================
 
-    def handle_query(
+    def handle_query(self, text, session_id=None):
+        """Public query boundary; cancellation is a control result, not an error."""
+        try:
+            checkpoint()
+            return self._handle_query(text, session_id=session_id)
+        except QueryCancelled:
+            self.list_clarifications.clear(session_id)
+            return cancelled_result()
+
+    def _handle_query(
         self,
         text,
         session_id=None,
@@ -535,6 +548,7 @@ class SATURN:
             normalized_control
             in reboot_request_commands
         ):
+            self.list_clarifications.clear(session_id)
             request = (
                 self.reboot_controller.request_confirmation(
                     session_id
@@ -670,7 +684,18 @@ class SATURN:
                 },
             }
 
+        # A ringing alarm retains priority over a bare "stop".
+        if normalized_control == "stop":
+            from assistant_tools.alarm_playback import is_alarm_ringing
+            if is_alarm_ringing():
+                self.list_clarifications.clear(session_id)
+                return self._handle_alarm_query(text)
+
         cancel_interaction_commands = {
+            "stop",
+            "cancel",
+            "quiet",
+            "be quiet",
             "never mind",
             "nevermind",
             "forget it",
@@ -678,12 +703,22 @@ class SATURN:
             "cancel that",
             "never mind saturn",
             "nevermind saturn",
+            "stop listening",
+            "stop talking",
+            "stop speaking",
+            "stop searching",
+            "stop generating",
+            "cancel request",
+            "cancel search",
+            "cancel generation",
+            "stop saturn",
         }
 
         if (
             normalized_control
             in cancel_interaction_commands
         ):
+            self.list_clarifications.clear(session_id)
             reboot_cancelled = (
                 self.reboot_controller.cancel(
                     session_id
@@ -715,13 +750,30 @@ class SATURN:
         )
 
         if memory_result is not None:
+            self.list_clarifications.clear(session_id)
             return memory_result
+
+        # A clarification is consumed only by an exact existing name and
+        # never by a complete new command or privileged control operation.
+        from assistant_tools.list_tool import parse_list_command
+
+        if parse_list_command(text) is None:
+            clarified = self.list_clarifications.resolve(text, session_id)
+            if clarified is not None:
+                return self._remember_subsystem_exchange(session_id, text, clarified)
+        else:
+            self.list_clarifications.clear(session_id)
+
+        clarification = self.list_clarifications.begin(text, session_id)
+        if clarification is not None:
+            return clarification
 
         from assistant_tools.web_command import handle_web_read
 
         web_result = handle_web_read(text)
         if web_result is not None:
-            return web_result
+            checkpoint()
+            return self._remember_subsystem_exchange(session_id, text, web_result)
 
         domain = self._detect_domain(
             text
@@ -989,6 +1041,7 @@ class SATURN:
             "weather",
             "lists",
             "alarms",
+            "web",
         }
 
         if not isinstance(
@@ -1011,6 +1064,7 @@ class SATURN:
         ):
             return result
 
+        checkpoint()
         self.conversation_memory.add_exchange(
             session_id,
             text,
@@ -1075,12 +1129,21 @@ class SATURN:
 
         from assistant_tools.web_answer import maybe_answer_with_web
 
-        web_result = maybe_answer_with_web(
+        contextual = bool(conversation_history and re.match(
+            r"(?i)^(?:what about\b|and\b|why\b|how so\b|"
+            r"tell me more\b|(?:explain|elaborate on) (?:that|it)\b|"
+            r"what (?:does|did|is) (?:that|it)\b)",
+            text,
+        ) and not re.search(
+            r"(?i)\b(?:latest|recent|current|today|sources?|search|look up)\b", text
+        ))
+        web_result = None if contextual else maybe_answer_with_web(
             text,
             self.local_model,
             system_prompt=base_model_system_prompt,
             history=[],
         )
+        checkpoint()
         if web_result is not None:
             if web_result.get('success'):
                 self.conversation_memory.add_exchange(
@@ -1103,6 +1166,7 @@ class SATURN:
             )
             return fallback
 
+        checkpoint()
         self.conversation_memory.add_exchange(
             session_id,
             text,

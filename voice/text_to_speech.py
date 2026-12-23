@@ -119,6 +119,8 @@ def _synthesize_and_play(
     actually finished playing.
     """
 
+    if cancel_event is not None and cancel_event.is_set():
+        return
     spoken_text = _clean_for_speech(
         text
     )
@@ -196,15 +198,7 @@ def _speech_worker():
     the neural voice for every response.
     """
 
-    try:
-        voice = _load_voice()
-
-    except Exception as error:
-        print(
-            "S.A.T.U.R.N. TTS startup warning: "
-            f"{error}"
-        )
-        return
+    voice = None
 
     while True:
         job = _speech_queue.get()
@@ -221,7 +215,13 @@ def _speech_worker():
         )
 
         try:
-            if _voice_enabled:
+            if _voice_enabled and not (
+                cancel_event is not None and cancel_event.is_set()
+            ):
+                # Load inside the job's try/finally so a missing or broken
+                # model can never strand a synchronous caller in wait().
+                if voice is None:
+                    voice = _load_voice()
                 _synthesize_and_play(
                     voice,
                     text,

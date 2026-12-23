@@ -1045,6 +1045,9 @@ const chatSendButton = document.getElementById(
     "chat-send-button"
 );
 
+const chatStopButton = document.getElementById("chat-stop-button");
+let activeChatRequest = null;
+
 const SATURN_CHAT_SESSION_KEY =
     "saturn-conversation-session-id";
 
@@ -1160,7 +1163,7 @@ function appendChatMessage(
 async function sendChatMessage(message) {
     const cleanMessage = message.trim();
 
-    if (!cleanMessage) {
+    if (!cleanMessage || activeChatRequest) {
         return;
     }
 
@@ -1172,6 +1175,14 @@ async function sendChatMessage(message) {
 
     chatSendButton.disabled = true;
     chatInput.disabled = true;
+    const request = {
+        session_id: getConversationSessionId(),
+        request_id: createConversationSessionId(),
+    };
+    activeChatRequest = request;
+    chatStopButton.disabled = false;
+    chatStopButton.textContent = "Stop";
+    chatStopButton.classList.remove("hidden");
 
     try {
         const response = await fetch(
@@ -1184,8 +1195,7 @@ async function sendChatMessage(message) {
                 body: JSON.stringify(
                     {
                         text: cleanMessage,
-                        session_id:
-                            getConversationSessionId(),
+                        ...request,
                     }
                 ),
             }
@@ -1223,12 +1233,40 @@ async function sendChatMessage(message) {
             "error-chat-message",
         );
     } finally {
+        activeChatRequest = null;
+        chatStopButton.classList.add("hidden");
         chatSendButton.disabled = false;
         chatInput.disabled = false;
         chatInput.focus();
     }
 }
 
+
+chatStopButton.addEventListener("click", async () => {
+    const request = activeChatRequest;
+    if (!request || chatStopButton.disabled) return;
+    chatStopButton.disabled = true;
+    chatStopButton.textContent = "Stopping…";
+    try {
+        // A very fast click may precede registration on the server.
+        for (let attempt = 0; attempt < 3 && activeChatRequest === request; attempt++) {
+            const response = await fetch("/api/query/cancel", {
+                method: "POST",
+                headers: {"Content-Type": "application/json"},
+                body: JSON.stringify(request),
+            });
+            if (!response.ok) throw new Error("Cancellation request failed.");
+            if ((await response.json()).found) return;
+            await new Promise(resolve => setTimeout(resolve, 150));
+        }
+    } catch (error) {
+        console.error("SATURN cancellation failed", error);
+    }
+    if (activeChatRequest === request) {
+        chatStopButton.textContent = "Retry stop";
+        chatStopButton.disabled = false;
+    }
+});
 
 chatForm.addEventListener(
     "submit",
