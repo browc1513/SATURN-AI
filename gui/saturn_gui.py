@@ -64,7 +64,7 @@ def process_query(query):
         )
 
         speak_async(
-            response
+            result.get("speech_text", response)
         )
 
     except Exception as error:

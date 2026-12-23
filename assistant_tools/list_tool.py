@@ -97,6 +97,16 @@ def _display_name(name):
     )
 
 
+def _format_enumeration(values):
+    """Join list names or items into natural English."""
+    values = [str(value) for value in values]
+    if len(values) < 2:
+        return "".join(values)
+    if len(values) == 2:
+        return " and ".join(values)
+    return ", ".join(values[:-1]) + ", and " + values[-1]
+
+
 def _split_items(text):
     """
     Split common natural-language item lists.
@@ -427,8 +437,10 @@ def handle_list_query(text):
     ):
         lists = _load_lists()
         names = sorted(lists)
-        if names:
-            response = "Your lists are: " + ", ".join(
+        if len(names) == 1:
+            response = f"Your only list is {_display_name(names[0])}."
+        elif names:
+            response = "Your lists are: " + _format_enumeration(
                 _display_name(name) for name in names
             ) + "."
         else:
@@ -559,7 +571,7 @@ def handle_list_query(text):
             )
         else:
             response = (
-                f"I added {', '.join(added)} to your "
+                f"I added {_format_enumeration(added)} to your "
                 f"{display_name} list."
             )
 
@@ -632,7 +644,7 @@ def handle_list_query(text):
 
         if removed:
             response = (
-                f"I removed {', '.join(removed)} from your "
+                f"I removed {_format_enumeration(removed)} from your "
                 f"{display_name} list."
             )
         else:
@@ -756,11 +768,18 @@ def handle_list_query(text):
             lines
         )
 
+    speech_text = (
+        f"Your {display_name} list contains {_format_enumeration(items)}."
+        if items
+        else response
+    )
+
     return {
         "success": True,
         "action": "show",
         "list_name": list_name,
         "items": items,
         "response": response,
+        "speech_text": speech_text,
         "error": None,
     }

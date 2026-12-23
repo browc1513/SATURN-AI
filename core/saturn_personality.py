@@ -1890,6 +1890,11 @@ class SATURN:
                 "response",
                 "I couldn't complete that list request.",
             ),
+            **(
+                {"speech_text": result["speech_text"]}
+                if "speech_text" in result
+                else {}
+            ),
             "data": result,
         }
 
