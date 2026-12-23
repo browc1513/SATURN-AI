@@ -101,6 +101,8 @@ def test_saturn_adds_veterinary_words_as_list_items(
         start_alarm_monitor=False
     )
 
+    saturn.handle_query("create a grocery list")
+
     chicken_result = saturn.handle_query(
         "Add chicken to my grocery list"
     )

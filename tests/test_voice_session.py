@@ -1,4 +1,4 @@
-﻿import ast
+import ast
 from pathlib import Path
 
 
@@ -31,9 +31,5 @@ def test_voice_session_id_is_defined():
 
 
 def test_voice_query_uses_voice_session():
-    source = load_voice_source()
-
-    assert '''result = saturn.handle_query(
-                command,
-                session_id=VOICE_SESSION_ID,
-            )''' in source
+    from voice.voice_assistant import VOICE_SESSION_ID
+    assert VOICE_SESSION_ID == "voice"

@@ -1,4 +1,5 @@
-﻿from pathlib import Path
+﻿import re
+from pathlib import Path
 
 import pytest
 from fastapi import HTTPException
@@ -104,7 +105,7 @@ def test_pwa_preview_plays_on_browser_device():
     assert "await audio.play()" in script
 
 
-def test_pwa_uses_v10_assets():
+def test_pwa_uses_matching_versioned_assets():
     index = read_pwa_file(
         "index.html"
     )
@@ -112,8 +113,8 @@ def test_pwa_uses_v10_assets():
         "service-worker.js"
     )
 
-    assert 'href="/app/style.css?v=10"' in index
-    assert 'src="/app/app.js?v=10"' in index
-    assert 'CACHE_NAME = "saturn-pwa-v10"' in worker
-    assert '"/app/style.css?v=10"' in worker
-    assert '"/app/app.js?v=10"' in worker
+    version = re.search(r'CACHE_NAME = "saturn-pwa-v(\d+)"', worker).group(1)
+    assert f'href="/app/style.css?v={version}"' in index
+    assert f'src="/app/app.js?v={version}"' in index
+    assert f'"/app/style.css?v={version}"' in worker
+    assert f'"/app/app.js?v={version}"' in worker

@@ -34,6 +34,7 @@ def test_edit_preserves_position_and_follow_up(isolated_lists):
 
 
 def test_edit_rejects_duplicate_without_changing_storage(isolated_lists):
+    isolated_lists.handle_list_query("create a grocery list")
     isolated_lists.handle_list_query(
         "add milk and eggs to my grocery list"
     )
@@ -50,6 +51,7 @@ def test_edit_rejects_duplicate_without_changing_storage(isolated_lists):
 
 
 def test_edit_rejects_missing_item_and_empty_replacement(isolated_lists):
+    isolated_lists.handle_list_query("create a grocery list")
     isolated_lists.handle_list_query(
         "add milk to my grocery list"
     )
@@ -69,6 +71,7 @@ def test_edit_rejects_missing_item_and_empty_replacement(isolated_lists):
 
 
 def test_api_edit_passes_literal_item_text(isolated_lists):
+    isolated_lists.handle_list_query("create a grocery list")
     isolated_lists.handle_list_query(
         "add milk to my grocery list"
     )

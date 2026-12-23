@@ -28,6 +28,8 @@ class TaskUpdate(BaseModel):
 def _call(operation, *args, **kwargs):
     try:
         return operation(*args, **kwargs)
+    except store.MatrixStorageError as exc:
+        raise HTTPException(500, str(exc)) from exc
     except KeyError as exc:
         raise HTTPException(404, "Matrix or task not found.") from exc
     except ValueError as exc:

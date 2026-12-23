@@ -5,6 +5,9 @@ import re
 import threading
 import time
 
+from core.cancellation import QueryCancelled, cancelled_result, checkpoint
+from core.list_clarification import ListClarifications
+
 from ai_models.conversation_memory import (
     ConversationMemory,
 )
@@ -36,6 +39,7 @@ class SATURN:
             max_turns=6
         )
         self.reboot_controller = RebootController()
+        self.list_clarifications = ListClarifications()
 
         self.load_config(config_path)
         self._configure_personal_memory()
@@ -461,7 +465,17 @@ class SATURN:
     # CENTRAL LANGUAGE USER INTERFACE
     # ============================================================
 
-    def handle_query(
+    def handle_query(self, text, session_id=None):
+        """Public query boundary; cancellation is a control result, not an error."""
+        try:
+            checkpoint()
+            return self._handle_query(text, session_id=session_id)
+        except QueryCancelled:
+            self.list_clarifications.clear(session_id)
+            self.reboot_controller.cancel(session_id)
+            return cancelled_result()
+
+    def _handle_query(
         self,
         text,
         session_id=None,
@@ -535,6 +549,7 @@ class SATURN:
             normalized_control
             in reboot_request_commands
         ):
+            self.list_clarifications.clear(session_id)
             request = (
                 self.reboot_controller.request_confirmation(
                     session_id
@@ -571,17 +586,10 @@ class SATURN:
             }
 
         contextual_reboot_confirmation = (
-            self.reboot_controller.has_pending_confirmation(
-                session_id
-            )
-            and normalized_control
-            in {
-                "confirm",
-                "yes",
-                "yes please",
-                "proceed",
-                "do it",
+            normalized_control in {
+                "confirm", "yes", "yes please", "proceed", "do it",
             }
+            and self.reboot_controller.has_pending_confirmation(session_id)
         )
 
         if (
@@ -596,6 +604,7 @@ class SATURN:
             )
 
             if confirmation["status"] == "confirmed":
+                checkpoint()
                 self.reboot_controller.schedule_reboot()
 
                 return {
@@ -633,15 +642,8 @@ class SATURN:
             }
 
         contextual_reboot_cancellation = (
-            self.reboot_controller.has_pending_confirmation(
-                session_id
-            )
-            and normalized_control
-            in {
-                "cancel",
-                "no",
-                "no thanks",
-            }
+            normalized_control in {"cancel", "no", "no thanks"}
+            and self.reboot_controller.has_pending_confirmation(session_id)
         )
 
         if (
@@ -670,7 +672,19 @@ class SATURN:
                 },
             }
 
+        # A ringing alarm retains priority over a bare "stop".
+        if normalized_control == "stop":
+            from assistant_tools.alarm_playback import is_alarm_ringing
+            if is_alarm_ringing():
+                self.list_clarifications.clear(session_id)
+                self.reboot_controller.cancel(session_id)
+                return self._handle_alarm_query(text)
+
         cancel_interaction_commands = {
+            "stop",
+            "cancel",
+            "quiet",
+            "be quiet",
             "never mind",
             "nevermind",
             "forget it",
@@ -678,12 +692,22 @@ class SATURN:
             "cancel that",
             "never mind saturn",
             "nevermind saturn",
+            "stop listening",
+            "stop talking",
+            "stop speaking",
+            "stop searching",
+            "stop generating",
+            "cancel request",
+            "cancel search",
+            "cancel generation",
+            "stop saturn",
         }
 
         if (
             normalized_control
             in cancel_interaction_commands
         ):
+            self.list_clarifications.clear(session_id)
             reboot_cancelled = (
                 self.reboot_controller.cancel(
                     session_id
@@ -707,6 +731,9 @@ class SATURN:
                 },
             }
 
+        # An unrelated turn closes the confirmation workflow. A later
+        # "yes" must not accidentally confirm an earlier reboot request.
+        self.reboot_controller.cancel(session_id)
         memory_result = (
             self._handle_personal_memory_command(
                 text,
@@ -715,13 +742,30 @@ class SATURN:
         )
 
         if memory_result is not None:
+            self.list_clarifications.clear(session_id)
             return memory_result
+
+        # A clarification is consumed only by an exact existing name and
+        # never by a complete new command or privileged control operation.
+        from assistant_tools.list_tool import parse_list_command
+
+        if parse_list_command(text) is None:
+            clarified = self.list_clarifications.resolve(text, session_id)
+            if clarified is not None:
+                return self._remember_subsystem_exchange(session_id, text, clarified)
+        else:
+            self.list_clarifications.clear(session_id)
+
+        clarification = self.list_clarifications.begin(text, session_id)
+        if clarification is not None:
+            return clarification
 
         from assistant_tools.web_command import handle_web_read
 
         web_result = handle_web_read(text)
         if web_result is not None:
-            return web_result
+            checkpoint()
+            return self._remember_subsystem_exchange(session_id, text, web_result)
 
         domain = self._detect_domain(
             text
@@ -989,6 +1033,7 @@ class SATURN:
             "weather",
             "lists",
             "alarms",
+            "web",
         }
 
         if not isinstance(
@@ -1011,6 +1056,7 @@ class SATURN:
         ):
             return result
 
+        checkpoint()
         self.conversation_memory.add_exchange(
             session_id,
             text,
@@ -1075,12 +1121,21 @@ class SATURN:
 
         from assistant_tools.web_answer import maybe_answer_with_web
 
-        web_result = maybe_answer_with_web(
+        contextual = bool(conversation_history and re.match(
+            r"(?i)^(?:what about\b|and\b|why\b|how so\b|"
+            r"tell me more\b|(?:explain|elaborate on) (?:that|it)\b|"
+            r"what (?:does|did|is) (?:that|it)\b)",
+            text,
+        ) and not re.search(
+            r"(?i)\b(?:latest|recent|current|today|sources?|search|look up)\b", text
+        ))
+        web_result = None if contextual else maybe_answer_with_web(
             text,
             self.local_model,
             system_prompt=base_model_system_prompt,
             history=[],
         )
+        checkpoint()
         if web_result is not None:
             if web_result.get('success'):
                 self.conversation_memory.add_exchange(
@@ -1103,6 +1158,7 @@ class SATURN:
             )
             return fallback
 
+        checkpoint()
         self.conversation_memory.add_exchange(
             session_id,
             text,
@@ -1140,6 +1196,17 @@ class SATURN:
             .strip()
         )
 
+        # Complete list commands outrank keywords inside item text.
+        # Incomplete commands are handled by the ordinary list-domain
+        # fallback below, which cannot perform mutations.
+        from assistant_tools.list_tool import (
+            is_list_command_attempt,
+            parse_list_command,
+        )
+
+        if parse_list_command(text) is not None:
+            return "lists"
+
         # --------------------------------------------------------
         # Time / date routing
         # --------------------------------------------------------
@@ -1169,33 +1236,6 @@ class SATURN:
         # --------------------------------------------------------
         # Veterinary routing
         # --------------------------------------------------------
-
-        # Explicit list operations must take priority over
-        # keywords belonging to other domains. For example,
-        # "add chicken to my grocery list" is a list command,
-        # not a veterinary query.
-        explicit_list_patterns = [
-            r"\bcreate\s+(?:a\s+|my\s+)?[a-z0-9 _-]*list\b",
-            r"\bmake\s+(?:a\s+|my\s+)?[a-z0-9 _-]*list\b",
-            r"\bshow\s+(?:me\s+)?(?:my\s+)?"
-            r"[a-z0-9 _-]*list\b",
-            r"\bwhat(?:['?]s| is)\s+on\s+"
-            r"(?:my\s+|the\s+|a\s+)?"
-            r"[a-z0-9 _-]+\s+list\b",
-            r"\badd\b.+\bto\b.+\blist\b",
-            r"\bremove\b.+\bfrom\b.+\blist\b",
-            r"\bdelete\b.+\bfrom\b.+\blist\b",
-            r"\bclear\b.+\blist\b",
-        ]
-
-        if any(
-            re.search(
-                pattern,
-                normalized,
-            )
-            for pattern in explicit_list_patterns
-        ):
-            return "lists"
 
         # Explicit reminder requests must take priority over
         # keywords belonging to other domains. For example,
@@ -1366,39 +1406,7 @@ class SATURN:
         # List routing
         # --------------------------------------------------------
 
-        list_keywords = [
-            "list",
-            "lists",
-            "grocery list",
-            "shopping list",
-            "todo list",
-            "to-do list",
-            "checklist",
-        ]
-
-        list_action_patterns = [
-            r"\bcreate\s+(?:a\s+|my\s+)?[a-z0-9 _-]*list\b",
-            r"\bmake\s+(?:a\s+|my\s+)?[a-z0-9 _-]*list\b",
-            r"\bshow\s+(?:me\s+)?(?:my\s+)?[a-z0-9 _-]*list\b",
-            r"\badd\b.+\bto\b.+\blist\b",
-            r"\bremove\b.+\bfrom\b.+\blist\b",
-            r"\bdelete\b.+\bfrom\b.+\blist\b",
-            r"\bclear\b.+\blist\b",
-        ]
-
-        if (
-            self._contains_any_keyword(
-                normalized,
-                list_keywords,
-            )
-            or any(
-                re.search(
-                    pattern,
-                    normalized,
-                )
-                for pattern in list_action_patterns
-            )
-        ):
+        if is_list_command_attempt(text):
             return "lists"
 
         # --------------------------------------------------------
@@ -1889,6 +1897,11 @@ class SATURN:
             "response": result.get(
                 "response",
                 "I couldn't complete that list request.",
+            ),
+            **(
+                {"speech_text": result["speech_text"]}
+                if "speech_text" in result
+                else {}
             ),
             "data": result,
         }

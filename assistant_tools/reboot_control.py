@@ -124,6 +124,7 @@ class RebootController:
         )
         self._pending = {}
         self._lock = threading.RLock()
+        self._scheduled_timer = None
 
     @staticmethod
     def _session_key(session_id):
@@ -151,10 +152,12 @@ class RebootController:
         )
 
         with self._lock:
-            self._pending[session_key] = (
-                self.clock()
-                + self.confirmation_seconds
-            )
+            now = self.clock()
+            self._pending = {key: deadline for key, deadline in self._pending.items() if deadline >= now}
+            self._pending.pop(session_key, None)
+            if len(self._pending) >= 128:
+                self._pending.pop(next(iter(self._pending)))
+            self._pending[session_key] = now + self.confirmation_seconds
 
         return {
             "status": "pending",
@@ -241,15 +244,15 @@ class RebootController:
                 "Reboot control is not enabled."
             )
 
-        timer = threading.Timer(
-            self.reboot_delay_seconds,
-            self._run_reboot,
-        )
-        timer.daemon = True
-        timer.name = "SATURNReboot"
-        timer.start()
-
-        return timer
+        with self._lock:
+            if self._scheduled_timer is not None and self._scheduled_timer.is_alive():
+                return self._scheduled_timer
+            timer = threading.Timer(self.reboot_delay_seconds, self._run_reboot)
+            timer.daemon = True
+            timer.name = "SATURNReboot"
+            self._scheduled_timer = timer
+            timer.start()
+            return timer
 
     def _run_reboot(self):
         try:

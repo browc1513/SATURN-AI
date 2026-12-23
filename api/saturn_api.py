@@ -1,8 +1,10 @@
 from pathlib import Path
+import threading
+from core.cancellation import CancellationToken, cancellation_scope
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from api.eisenhower_api import router as eisenhower_router
 from assistant_tools.alarm_tones import (
@@ -10,9 +12,13 @@ from assistant_tools.alarm_tones import (
     list_alarm_tones,
     resolve_alarm_tone,
 )
-from assistant_tools.list_tool import get_all_lists, update_list_item
+from assistant_tools.list_tool import (
+    apply_list_operation,
+    get_all_lists,
+    update_list_item,
+)
 from core.saturn_instance import get_saturn
-from voice.speech_format import to_speech_text
+from voice.speech_format import spoken_response
 
 
 app = FastAPI(
@@ -56,16 +62,42 @@ class QueryRequest(BaseModel):
     )
 
 
+    request_id: str | None = Field(default=None, min_length=1, max_length=128)
+
+
+class QueryCancelRequest(BaseModel):
+    session_id: str = Field(min_length=1, max_length=128)
+    request_id: str = Field(min_length=1, max_length=128)
+
+
+_active_queries = {}
+_active_queries_lock = threading.Lock()
+
+
 class ListCreateRequest(BaseModel):
     name: str
 
 
 class ListItemRequest(BaseModel):
-    item: str
+    item: str | None = None
+    items: list[str] | None = Field(default=None, min_length=1, max_length=100)
+
+    @model_validator(mode="after")
+    def validate_items(self):
+        if (self.item is None) == (self.items is None):
+            raise ValueError("Provide either item or items, not both.")
+        values = [self.item] if self.item is not None else self.items
+        if any(not value.strip() for value in values):
+            raise ValueError("List items cannot be empty.")
+        return self
 
 
 class ListItemUpdateRequest(BaseModel):
     item: str = Field(min_length=1, max_length=500)
+
+
+class ListItemEditRequest(ListItemUpdateRequest):
+    old_item: str = Field(min_length=1)
 
 
 class AlarmCreateRequest(BaseModel):
@@ -167,10 +199,25 @@ def health():
 
 @app.post("/api/query")
 def query_saturn(request: QueryRequest):
-    result = run_saturn_query(
-        request.text,
-        session_id=request.session_id,
-    )
+    if request.request_id is None:
+        result = run_saturn_query(request.text, session_id=request.session_id)
+    else:
+        if not request.session_id or not request.session_id.strip():
+            raise HTTPException(400, "Cancellable requests require a session ID.")
+        key = (request.session_id, request.request_id)
+        token = CancellationToken()
+        with _active_queries_lock:
+            if key in _active_queries:
+                raise HTTPException(409, "Request is already active.")
+            if len(_active_queries) >= 128:
+                raise HTTPException(503, "Too many active requests.")
+            _active_queries[key] = token
+        try:
+            with cancellation_scope(token):
+                result = run_saturn_query(request.text, session_id=request.session_id)
+        finally:
+            with _active_queries_lock:
+                _active_queries.pop(key, None)
 
     display_text = result.get("response", "")
 
@@ -179,8 +226,17 @@ def query_saturn(request: QueryRequest):
         "query": request.text.strip(),
         "result": result,
         "display_text": display_text,
-        "speech_text": to_speech_text(result.get("speech_text", display_text)),
+        "speech_text": spoken_response(result),
     }
+
+
+@app.post("/api/query/cancel")
+def cancel_query(request: QueryCancelRequest):
+    with _active_queries_lock:
+        token = _active_queries.get((request.session_id, request.request_id))
+    if token is not None:
+        token.cancel()
+    return {"success": True, "found": token is not None}
 
 
 # ============================================================
@@ -201,34 +257,36 @@ def get_lists():
     }
 
 
+def _run_list_operation(action, list_name, items=()):
+    """Use explicit parameters instead of interpolating chat commands."""
+    try:
+        data = apply_list_operation(action, list_name, items)
+    except Exception as exc:
+        raise HTTPException(
+            status_code=500,
+            detail=f"S.A.T.U.R.N. list operation failed: {exc}",
+        ) from exc
+
+    # Preserve the API response shape expected by the existing PWA.
+    result = {
+        "success": data["success"],
+        "domain": "lists",
+        "response": data["response"],
+        "data": data,
+    }
+    if "speech_text" in data:
+        result["speech_text"] = data["speech_text"]
+    return {"success": data["success"], "result": result}
+
+
 @app.post("/api/lists")
 def create_list(request: ListCreateRequest):
-    result = run_saturn_query(
-        f"create a {request.name} list"
-    )
-
-    return {
-        "success": result.get(
-            "success",
-            False,
-        ),
-        "result": result,
-    }
+    return _run_list_operation("create", request.name)
 
 
 @app.get("/api/lists/{list_name}")
 def get_list(list_name: str):
-    result = run_saturn_query(
-        f"show my {list_name} list"
-    )
-
-    return {
-        "success": result.get(
-            "success",
-            False,
-        ),
-        "result": result,
-    }
+    return _run_list_operation("show", list_name)
 
 
 @app.post("/api/lists/{list_name}/items")
@@ -236,20 +294,17 @@ def add_list_item(
     list_name: str,
     request: ListItemRequest,
 ):
-    result = run_saturn_query(
-        f"add {request.item} to my {list_name} list"
-    )
-
-    return {
-        "success": result.get(
-            "success",
-            False,
-        ),
-        "result": result,
-    }
+    items = [request.item] if request.item is not None else request.items
+    return _run_list_operation("add", list_name, items)
 
 
-@app.patch("/api/lists/{list_name}/items/{item}")
+@app.patch("/api/lists/{list_name}/items")
+def edit_list_item_by_value(list_name: str, request: ListItemEditRequest):
+    result = update_list_item(list_name, request.old_item, request.item)
+    return {"success": result["success"], "result": result}
+
+
+@app.patch("/api/lists/{list_name}/items/{item:path}")
 def edit_list_item(
     list_name: str,
     item: str,
@@ -266,52 +321,31 @@ def edit_list_item(
     }
 
 
-@app.delete("/api/lists/{list_name}/items/{item}")
+class ListItemRemoveRequest(BaseModel):
+    item: str = Field(min_length=1)
+
+
+@app.post("/api/lists/{list_name}/items/remove")
+def remove_list_item_by_value(list_name: str, request: ListItemRemoveRequest):
+    return _run_list_operation("remove", list_name, [request.item])
+
+
+@app.delete("/api/lists/{list_name}/items/{item:path}")
 def remove_list_item(
     list_name: str,
     item: str,
 ):
-    result = run_saturn_query(
-        f"remove {item} from my {list_name} list"
-    )
-
-    return {
-        "success": result.get(
-            "success",
-            False,
-        ),
-        "result": result,
-    }
+    return _run_list_operation("remove", list_name, [item])
 
 
 @app.delete("/api/lists/{list_name}/items")
 def clear_list(list_name: str):
-    result = run_saturn_query(
-        f"clear my {list_name} list"
-    )
-
-    return {
-        "success": result.get(
-            "success",
-            False,
-        ),
-        "result": result,
-    }
+    return _run_list_operation("clear", list_name)
 
 
 @app.delete("/api/lists/{list_name}")
 def delete_list(list_name: str):
-    result = run_saturn_query(
-        f"delete my {list_name} list"
-    )
-
-    return {
-        "success": result.get(
-            "success",
-            False,
-        ),
-        "result": result,
-    }
+    return _run_list_operation("delete", list_name)
 
 
 # ============================================================

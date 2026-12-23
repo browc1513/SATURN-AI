@@ -5,6 +5,7 @@ Provides cross-process locking and atomic JSON writes.
 """
 
 import json
+import logging
 import os
 import tempfile
 from contextlib import contextmanager
@@ -62,6 +63,20 @@ def atomic_save_json(path, data):
             os.fsync(temporary_file.fileno())
 
         os.replace(temporary_path, path)
+        # Persist the directory entry as well as the file contents, when
+        # supported. Windows does not expose POSIX directory fsync.
+        if os.name == "posix":
+            directory_fd = None
+            try:
+                directory_fd = os.open(path.parent, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+                os.fsync(directory_fd)
+            except OSError as error:
+                # Replacement has already committed: reporting the write as
+                # failed could encourage duplicate side effects. Warn loudly.
+                logging.getLogger(__name__).warning("SATURN directory sync unavailable: %s", error)
+            finally:
+                if directory_fd is not None:
+                    os.close(directory_fd)
 
     finally:
         if temporary_path is not None:

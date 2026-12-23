@@ -254,10 +254,10 @@ async function createList(name) {
 }
 
 
-async function addListItem(listName, item) {
-    const cleanItem = item.trim();
+async function addListItems(listName, values) {
+    const cleanItems = values.map(item => item.trim()).filter(Boolean);
 
-    if (!cleanItem) {
+    if (!cleanItems.length) {
         return;
     }
 
@@ -269,7 +269,7 @@ async function addListItem(listName, item) {
                 "Content-Type": "application/json",
             },
             body: JSON.stringify({
-                item: cleanItem,
+                items: cleanItems,
             }),
         }
     );
@@ -281,7 +281,7 @@ async function addListItem(listName, item) {
     const data = await response.json();
 
     if (!data.success || !data.result?.success) {
-        throw new Error("SATURN could not add the item.");
+        throw new Error(data.result?.response || "SATURN could not add the items.");
     }
 
     const items = data.result?.data?.items;
@@ -294,11 +294,11 @@ async function addListItem(listName, item) {
 
 async function updateListItem(listName, oldItem, newItem) {
     const response = await fetch(
-        `/api/lists/${encodeURIComponent(listName)}/items/${encodeURIComponent(oldItem)}`,
+        `/api/lists/${encodeURIComponent(listName)}/items`,
         {
             method: "PATCH",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ item: newItem }),
+            body: JSON.stringify({ old_item: oldItem, item: newItem }),
         }
     );
     if (!response.ok) {
@@ -316,9 +316,11 @@ async function updateListItem(listName, oldItem, newItem) {
 
 async function removeListItem(listName, item) {
     const response = await fetch(
-        `/api/lists/${encodeURIComponent(listName)}/items/${encodeURIComponent(item)}`,
+        `/api/lists/${encodeURIComponent(listName)}/items/remove`,
         {
-            method: "DELETE",
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ item }),
         }
     );
 
@@ -563,10 +565,11 @@ function renderLists(lists) {
         const form = document.createElement("form");
         form.className = "add-item-form";
 
-        const input = document.createElement("input");
+        const input = document.createElement("textarea");
         input.className = "item-input";
-        input.type = "text";
-        input.placeholder = "Add an item...";
+        input.rows = 2;
+        input.placeholder = "Add items (one per line)";
+        input.setAttribute("aria-label", "Items to add, one per line");
         input.autocomplete = "off";
 
         const button = document.createElement("button");
@@ -591,11 +594,12 @@ function renderLists(lists) {
                 button.disabled = true;
 
                 try {
-                    list.items = await addListItem(list.name, value);
+                    const items = value.split(/\r?\n/).filter(line => line.trim());
+                    list.items = await addListItems(list.name, items);
                     renderListItems(card, list);
                     input.value = "";
                 } catch (error) {
-                    alert("SATURN could not add that item.");
+                    alert(error.message || "SATURN could not add those items.");
                 } finally {
                     button.disabled = false;
                     input.focus();
@@ -1041,6 +1045,9 @@ const chatSendButton = document.getElementById(
     "chat-send-button"
 );
 
+const chatStopButton = document.getElementById("chat-stop-button");
+let activeChatRequest = null;
+
 const SATURN_CHAT_SESSION_KEY =
     "saturn-conversation-session-id";
 
@@ -1156,7 +1163,7 @@ function appendChatMessage(
 async function sendChatMessage(message) {
     const cleanMessage = message.trim();
 
-    if (!cleanMessage) {
+    if (!cleanMessage || activeChatRequest) {
         return;
     }
 
@@ -1168,6 +1175,14 @@ async function sendChatMessage(message) {
 
     chatSendButton.disabled = true;
     chatInput.disabled = true;
+    const request = {
+        session_id: getConversationSessionId(),
+        request_id: createConversationSessionId(),
+    };
+    activeChatRequest = request;
+    chatStopButton.disabled = false;
+    chatStopButton.textContent = "Stop";
+    chatStopButton.classList.remove("hidden");
 
     try {
         const response = await fetch(
@@ -1180,8 +1195,7 @@ async function sendChatMessage(message) {
                 body: JSON.stringify(
                     {
                         text: cleanMessage,
-                        session_id:
-                            getConversationSessionId(),
+                        ...request,
                     }
                 ),
             }
@@ -1219,12 +1233,40 @@ async function sendChatMessage(message) {
             "error-chat-message",
         );
     } finally {
+        activeChatRequest = null;
+        chatStopButton.classList.add("hidden");
         chatSendButton.disabled = false;
         chatInput.disabled = false;
         chatInput.focus();
     }
 }
 
+
+chatStopButton.addEventListener("click", async () => {
+    const request = activeChatRequest;
+    if (!request || chatStopButton.disabled) return;
+    chatStopButton.disabled = true;
+    chatStopButton.textContent = "Stopping…";
+    try {
+        // A very fast click may precede registration on the server.
+        for (let attempt = 0; attempt < 3 && activeChatRequest === request; attempt++) {
+            const response = await fetch("/api/query/cancel", {
+                method: "POST",
+                headers: {"Content-Type": "application/json"},
+                body: JSON.stringify(request),
+            });
+            if (!response.ok) throw new Error("Cancellation request failed.");
+            if ((await response.json()).found) return;
+            await new Promise(resolve => setTimeout(resolve, 150));
+        }
+    } catch (error) {
+        console.error("SATURN cancellation failed", error);
+    }
+    if (activeChatRequest === request) {
+        chatStopButton.textContent = "Retry stop";
+        chatStopButton.disabled = false;
+    }
+});
 
 chatForm.addEventListener(
     "submit",

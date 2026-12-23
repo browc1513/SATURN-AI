@@ -1,10 +1,10 @@
-const CACHE_NAME = "saturn-pwa-v11";
+const CACHE_NAME = "saturn-pwa-v13";
 
 const APP_SHELL = [
     "/",
-    "/app/style.css?v=11",
-    "/app/app.js?v=11",
-    "/app/eisenhower.js?v=11",
+    "/app/style.css?v=13",
+    "/app/app.js?v=13",
+    "/app/eisenhower.js?v=13",
     "/app/manifest.json",
     "/app/icon-192.png",
     "/app/icon-512.png"

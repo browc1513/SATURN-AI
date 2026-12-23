@@ -24,10 +24,12 @@ import queue
 import subprocess
 import tempfile
 import threading
+import time
 import wave
 from pathlib import Path
 
 from voice.speech_format import to_speech_text
+from voice.audio_devices import alsa_device_arguments
 
 
 try:
@@ -119,6 +121,8 @@ def _synthesize_and_play(
     actually finished playing.
     """
 
+    if cancel_event is not None and cancel_event.is_set():
+        return
     spoken_text = _clean_for_speech(
         text
     )
@@ -149,33 +153,39 @@ def _synthesize_and_play(
         if cancel_event is not None and cancel_event.is_set():
             return
 
+        with wave.open(str(temp_path), "rb") as audio:
+            duration = audio.getnframes() / audio.getframerate()
+        # Allow time for the driver to buffer, but never permanently
+        # strand the speech queue after a wedged output device.
+        deadline = time.monotonic() + duration + 15
         player = subprocess.Popen(
-            [
-                "aplay",
-                "-q",
-                str(temp_path),
-            ],
+            ["aplay", "-q", *alsa_device_arguments(), str(temp_path)],
         )
+
+        def terminate_player():
+            player.terminate()
+            try:
+                player.wait(timeout=1)
+            except subprocess.TimeoutExpired:
+                player.kill()
+                player.wait(timeout=1)
+
         try:
             while player.poll() is None:
                 if cancel_event is not None and cancel_event.wait(0.05):
-                    player.terminate()
-                    try:
-                        player.wait(timeout=1)
-                    except subprocess.TimeoutExpired:
-                        player.kill()
-                        player.wait()
+                    terminate_player()
                     return
+                if time.monotonic() >= deadline:
+                    raise TimeoutError("SATURN audio playback timed out.")
                 if cancel_event is None:
-                    player.wait()
+                    time.sleep(0.05)
             if player.returncode:
                 raise subprocess.CalledProcessError(
                     player.returncode, player.args
                 )
         finally:
             if player.poll() is None:
-                player.terminate()
-                player.wait()
+                terminate_player()
 
     finally:
         if (
@@ -196,15 +206,7 @@ def _speech_worker():
     the neural voice for every response.
     """
 
-    try:
-        voice = _load_voice()
-
-    except Exception as error:
-        print(
-            "S.A.T.U.R.N. TTS startup warning: "
-            f"{error}"
-        )
-        return
+    voice = None
 
     while True:
         job = _speech_queue.get()
@@ -221,7 +223,13 @@ def _speech_worker():
         )
 
         try:
-            if _voice_enabled:
+            if _voice_enabled and not (
+                cancel_event is not None and cancel_event.is_set()
+            ):
+                # Load inside the job's try/finally so a missing or broken
+                # model can never strand a synchronous caller in wait().
+                if voice is None:
+                    voice = _load_voice()
                 _synthesize_and_play(
                     voice,
                     text,

@@ -1,6 +1,10 @@
 import json
+import http.client
+from urllib.parse import urlsplit
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
+
+from core.cancellation import checkpoint, current_token, interruptible_connection
 
 
 class OllamaError(RuntimeError):
@@ -121,6 +125,10 @@ class OllamaClient:
             "stream": False,
         }
 
+        checkpoint()
+        if current_token() is not None:
+            return self._chat_interruptibly(payload)
+
         request = Request(
             f"{self.base_url}/api/chat",
             data=json.dumps(payload).encode("utf-8"),
@@ -165,4 +173,63 @@ class OllamaClient:
                 "Ollama returned an empty response."
             )
 
+        return content
+
+
+    def _chat_interruptibly(self, payload):
+        """Stream the reply so disconnecting cancels the active Ollama request."""
+        parsed = urlsplit(f"{self.base_url}/api/chat")
+        if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+            raise OllamaError("Invalid Ollama base URL.")
+        connection_type = (
+            http.client.HTTPSConnection if parsed.scheme == "https"
+            else http.client.HTTPConnection
+        )
+        connection = connection_type(parsed.hostname, parsed.port, timeout=self.timeout)
+        payload = {**payload, "stream": True}
+        response = None
+        chunks = []
+        finished = False
+        try:
+            with interruptible_connection(connection):
+                connection.request(
+                    "POST",
+                    parsed.path or "/api/chat",
+                    body=json.dumps(payload).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                )
+                response = connection.getresponse()
+                if response.status != 200:
+                    raise OllamaError(f"Ollama returned HTTP {response.status}.")
+                while True:
+                    checkpoint()
+                    line = response.readline(1048577)
+                    checkpoint()
+                    if not line:
+                        break
+                    if len(line) > 1048576:
+                        raise OllamaError("Ollama response chunk is too large.")
+                    if not line.strip():
+                        continue
+                    part = json.loads(line)
+                    if not isinstance(part, dict) or part.get("error"):
+                        raise OllamaError("Ollama returned a generation error.")
+                    message = part.get("message")
+                    if isinstance(message, dict):
+                        chunks.append(str(message.get("content", "")))
+                    if part.get("done") is True:
+                        finished = True
+                        break
+        except (OSError, http.client.HTTPException, ValueError) as error:
+            checkpoint()
+            raise OllamaError(f"Ollama request failed: {error}") from error
+        finally:
+            if response is not None:
+                response.close()
+            connection.close()
+
+        checkpoint()
+        content = "".join(chunks).strip()
+        if not finished or not content:
+            raise OllamaError("Ollama returned an incomplete or empty response.")
         return content

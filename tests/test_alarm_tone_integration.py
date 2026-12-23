@@ -4,7 +4,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from assistant_tools import alarm_tool
+from assistant_tools import alarm_tool, alarm_playback
 
 
 @pytest.fixture
@@ -33,6 +33,7 @@ def isolated_alarm_tone_runtime(
         str(alarm_file),
     )
 
+    monkeypatch.setattr(alarm_playback, "ALARM_PLAYBACK_STATE_FILE", str(tmp_path / "playback.json"))
     monkeypatch.setenv(
         "SATURN_ALARM_TONES_DIR",
         str(tone_directory),
@@ -224,19 +225,7 @@ def test_snoozed_alarm_inherits_tone(
 
     source_alarm = created["alarm"]
 
-    monkeypatch.setattr(
-        alarm_tool,
-        "get_ringing_alarm_ids",
-        lambda: [
-            source_alarm["id"],
-        ],
-    )
-
-    monkeypatch.setattr(
-        alarm_tool,
-        "stop_alarm_playback",
-        lambda: True,
-    )
+    alarm_playback.begin_alarm_playback(alarm_id=source_alarm["id"], requires_dismissal=True)
 
     result = alarm_tool.handle_alarm_query(
         "Snooze for 5 minutes"
@@ -386,19 +375,7 @@ def test_snooze_inherits_playback_policy(
 
     source_alarm = created["alarm"]
 
-    monkeypatch.setattr(
-        alarm_tool,
-        "get_ringing_alarm_ids",
-        lambda: [
-            source_alarm["id"],
-        ],
-    )
-
-    monkeypatch.setattr(
-        alarm_tool,
-        "stop_alarm_playback",
-        lambda: True,
-    )
+    alarm_playback.begin_alarm_playback(alarm_id=source_alarm["id"], requires_dismissal=True)
 
     result = alarm_tool.handle_alarm_query(
         "Snooze for 5 minutes"

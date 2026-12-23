@@ -1,3 +1,4 @@
+import re
 from pathlib import Path
 from unittest.mock import patch
 
@@ -82,7 +83,7 @@ def test_pwa_connects_alarm_controls_to_api():
     assert '"stop"' in app
 
 
-def test_pwa_alarm_controls_use_v10_assets():
+def test_pwa_alarm_controls_use_versioned_assets():
     index = Path(
         "pwa/index.html"
     ).read_text(encoding="utf-8")
@@ -91,8 +92,9 @@ def test_pwa_alarm_controls_use_v10_assets():
         "pwa/service-worker.js"
     ).read_text(encoding="utf-8")
 
-    assert 'app.js?v=10' in index
-    assert 'style.css?v=10' in index
-    assert 'saturn-pwa-v10' in worker
-    assert 'app.js?v=10' in worker
-    assert 'style.css?v=10' in worker
+    version = re.search(r'CACHE_NAME = "saturn-pwa-v(\d+)"', worker).group(1)
+    assert f'app.js?v={version}' in index
+    assert f'style.css?v={version}' in index
+    assert f'saturn-pwa-v{version}' in worker
+    assert f'app.js?v={version}' in worker
+    assert f'style.css?v={version}' in worker
