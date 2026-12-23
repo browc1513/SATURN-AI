@@ -9,12 +9,32 @@ MATRICES_FILE = Path(__file__).resolve().parent.parent / "data" / "saturn_matric
 QUADRANTS = ("Q1", "Q2", "Q3", "Q4")
 
 
+class MatrixStorageError(RuntimeError):
+    """Invalid stored records; no operation should overwrite them."""
+
+
 def _load():
     try:
         with MATRICES_FILE.open(encoding="utf-8") as file:
-            return json.load(file)
+            matrices = json.load(file)
     except FileNotFoundError:
         return []
+    except (OSError, ValueError) as error:
+        raise MatrixStorageError("Matrix storage could not be read.") from error
+    if not isinstance(matrices, list) or any(
+        not isinstance(matrix, dict)
+        or not isinstance(matrix.get("id"), str)
+        or not isinstance(matrix.get("name"), str)
+        or not isinstance(matrix.get("tasks"), list)
+        or any(not isinstance(task, dict) or not isinstance(task.get("id"), str)
+               or not isinstance(task.get("text"), str)
+               or task.get("quadrant") not in QUADRANTS
+               or not isinstance(task.get("completed"), bool)
+               for task in matrix["tasks"])
+        for matrix in matrices
+    ):
+        raise MatrixStorageError("Matrix storage has an invalid format.")
+    return matrices
 
 
 def _find(items, item_id):

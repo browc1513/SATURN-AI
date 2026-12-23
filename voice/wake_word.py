@@ -4,6 +4,7 @@ from pathlib import Path
 import numpy as np
 import pyaudio
 from openwakeword.model import Model
+from voice.audio_devices import resolve_input_device
 
 
 RATE = 16000
@@ -46,19 +47,26 @@ def wait_for_wake_word(
         }
     """
 
+    # If an alarm is already active, switch modes even when no USB
+    # microphone is connected.
+    if interrupt_check is not None and interrupt_check():
+        model.reset()
+        return None
+
     audio = pyaudio.PyAudio()
-
-    stream = audio.open(
-        format=pyaudio.paInt16,
-        channels=CHANNELS,
-        rate=RATE,
-        input=True,
-        frames_per_buffer=CHUNK,
-    )
-
-    print("Waiting for 'Hey Saturn'...")
-
+    stream = None
     try:
+        index = resolve_input_device(audio)
+        selection = {"input_device_index": index} if index is not None else {}
+        stream = audio.open(
+            format=pyaudio.paInt16,
+            channels=CHANNELS,
+            rate=RATE,
+            input=True,
+            frames_per_buffer=CHUNK,
+            **selection,
+        )
+        print("Waiting for 'Hey Saturn'...")
         while True:
             if (
                 interrupt_check is not None
@@ -97,9 +105,14 @@ def wait_for_wake_word(
                     }
 
     finally:
-        stream.stop_stream()
-        stream.close()
-        audio.terminate()
+        try:
+            if stream is not None:
+                try:
+                    stream.stop_stream()
+                finally:
+                    stream.close()
+        finally:
+            audio.terminate()
 
 
 def main():

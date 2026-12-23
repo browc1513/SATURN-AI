@@ -13,6 +13,8 @@ No continuous listening or wake-word detection is performed.
 import threading
 import math
 
+from voice.audio_devices import speech_recognition_microphone
+
 _MICROPHONE_LOCK = threading.Lock()
 DEFAULT_RECOGNITION_TIMEOUT = 8.0
 
@@ -115,7 +117,7 @@ def listen_once(
         with _MICROPHONE_LOCK:
             if cancelled():
                 return stopped
-            with sr.Microphone() as source:
+            with speech_recognition_microphone(sr) as source:
                 recognizer.adjust_for_ambient_noise(
                     source, duration=float(ambient_duration)
                 )

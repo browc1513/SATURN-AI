@@ -33,6 +33,7 @@ ALARM_PLAYBACK_STATE_FILE = os.path.join(
 )
 
 STALE_PLAYBACK_SECONDS = 60
+HEARTBEAT_SECONDS = 5
 
 
 def _utc_now():
@@ -146,6 +147,9 @@ def _load_state():
         active_count
         and age > STALE_PLAYBACK_SECONDS
     ):
+        # Invalidate workers that missed their heartbeat. A later alarm
+        # must not reuse their generation.
+        generation += 1
         active_count = 0
         active_alarm_ids = []
         dismissal_required_count = 0
@@ -213,11 +217,19 @@ def begin_alarm_playback(
 def finish_alarm_playback(
     alarm_id=None,
     requires_dismissal=False,
+    playback_generation=None,
 ):
     with storage_transaction(
         ALARM_PLAYBACK_STATE_FILE
     ):
         state = _load_state()
+        if (
+            playback_generation is not None
+            and state["generation"] != playback_generation
+        ):
+            return
+        if alarm_id and str(alarm_id) not in state["active_alarm_ids"]:
+            return
         state["active_count"] = max(
             0,
             state["active_count"] - 1,
@@ -289,27 +301,22 @@ def refresh_alarm_playback(
         ):
             return False
 
-        if alarm_id:
-            alarm_id = str(
-                alarm_id
-            )
-
-            if (
-                alarm_id
-                not in state["active_alarm_ids"]
-            ):
-                state["active_alarm_ids"].append(
-                    alarm_id
-                )
-
-        _save_state(
-            state
-        )
+        if alarm_id and str(alarm_id) not in state["active_alarm_ids"]:
+            return False
+        # The stop generation is still checked every poll, but disk writes
+        # are throttled to avoid fsync at audio polling frequency on the Pi.
+        try:
+            timestamp = datetime.fromisoformat(state["updated_at"])
+            age = (_utc_now() - timestamp).total_seconds()
+        except (TypeError, ValueError):
+            age = HEARTBEAT_SECONDS
+        if age >= HEARTBEAT_SECONDS or age < 0:
+            _save_state(state)
 
         return True
 
 
-def stop_alarm_playback():
+def stop_alarm_playback(*, expected_alarm_ids=None, before_stop=None):
     """
     Request that every currently active alarm sound stop.
 
@@ -325,7 +332,20 @@ def stop_alarm_playback():
         if state["active_count"] <= 0:
             return False
 
+        if expected_alarm_ids is not None and (
+            set(state["active_alarm_ids"]) != set(expected_alarm_ids)
+            or state["active_count"] != len(expected_alarm_ids)
+        ):
+            return False
+        # The alarm-record lock is already held for snooze. Persist the
+        # replacement before silencing the old alarm; a failed write
+        # must leave the original sound running.
+        if before_stop is not None:
+            before_stop()
         state["generation"] += 1
+        state["active_count"] = 0
+        state["active_alarm_ids"] = []
+        state["dismissal_required_count"] = 0
         _save_state(state)
 
         return True

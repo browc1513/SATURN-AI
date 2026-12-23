@@ -472,6 +472,7 @@ class SATURN:
             return self._handle_query(text, session_id=session_id)
         except QueryCancelled:
             self.list_clarifications.clear(session_id)
+            self.reboot_controller.cancel(session_id)
             return cancelled_result()
 
     def _handle_query(
@@ -585,17 +586,10 @@ class SATURN:
             }
 
         contextual_reboot_confirmation = (
-            self.reboot_controller.has_pending_confirmation(
-                session_id
-            )
-            and normalized_control
-            in {
-                "confirm",
-                "yes",
-                "yes please",
-                "proceed",
-                "do it",
+            normalized_control in {
+                "confirm", "yes", "yes please", "proceed", "do it",
             }
+            and self.reboot_controller.has_pending_confirmation(session_id)
         )
 
         if (
@@ -610,6 +604,7 @@ class SATURN:
             )
 
             if confirmation["status"] == "confirmed":
+                checkpoint()
                 self.reboot_controller.schedule_reboot()
 
                 return {
@@ -647,15 +642,8 @@ class SATURN:
             }
 
         contextual_reboot_cancellation = (
-            self.reboot_controller.has_pending_confirmation(
-                session_id
-            )
-            and normalized_control
-            in {
-                "cancel",
-                "no",
-                "no thanks",
-            }
+            normalized_control in {"cancel", "no", "no thanks"}
+            and self.reboot_controller.has_pending_confirmation(session_id)
         )
 
         if (
@@ -689,6 +677,7 @@ class SATURN:
             from assistant_tools.alarm_playback import is_alarm_ringing
             if is_alarm_ringing():
                 self.list_clarifications.clear(session_id)
+                self.reboot_controller.cancel(session_id)
                 return self._handle_alarm_query(text)
 
         cancel_interaction_commands = {
@@ -742,6 +731,9 @@ class SATURN:
                 },
             }
 
+        # An unrelated turn closes the confirmation workflow. A later
+        # "yes" must not accidentally confirm an earlier reboot request.
+        self.reboot_controller.cancel(session_id)
         memory_result = (
             self._handle_personal_memory_command(
                 text,

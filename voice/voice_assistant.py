@@ -1,3 +1,5 @@
+import time
+
 from assistant_tools.alarm_playback import (
     is_dismissal_required_alarm_ringing,
 )
@@ -83,6 +85,19 @@ def run_conversation(saturn, timing, max_follow_ups, *,
         _end_exchange(saturn)
 
 
+def wait_with_audio_recovery(wait, model, *, interrupt_check, sleep=time.sleep):
+    """Retry a disconnected microphone without exiting the voice service."""
+    delay = 1
+    while True:
+        try:
+            return wait(model, interrupt_check=interrupt_check)
+        except OSError as error:
+            print(f"SATURN microphone unavailable: {error}; retrying in {delay}s.")
+            model.reset()
+            sleep(delay)
+            delay = min(delay * 2, 10)
+
+
 def main():
     from voice.wake_word import MODEL_PATH, create_wake_model, wait_for_wake_word
 
@@ -118,8 +133,8 @@ def main():
             # --------------------------------------------------
             # 1. Wait for "Hey Saturn"
             # --------------------------------------------------
-            wake_event = wait_for_wake_word(
-                wake_model,
+            wake_event = wait_with_audio_recovery(
+                wait_for_wake_word, wake_model,
                 interrupt_check=(
                     is_dismissal_required_alarm_ringing
                 ),
@@ -141,6 +156,10 @@ def main():
                 )
 
                 if not speech_result["success"]:
+                    # A missing device or recognition-service failure can
+                    # return immediately; avoid spinning while the alarm rings.
+                    if not is_silent_follow_up_timeout(speech_result):
+                        time.sleep(1)
                     continue
 
                 command = speech_result["text"]

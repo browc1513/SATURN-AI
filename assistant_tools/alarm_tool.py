@@ -48,6 +48,7 @@ from assistant_tools.alarm_tones import (
     resolve_default_alarm_tone,
 )
 from assistant_tools.storage_tool import atomic_save_json, storage_transaction
+from voice.audio_devices import alsa_device_arguments
 
 try:
     import winsound
@@ -88,11 +89,11 @@ def _load_alarms():
     try:
         with open(ALARMS_FILE, "r", encoding="utf-8") as file:
             data = json.load(file)
-    except (json.JSONDecodeError, OSError):
-        data = []
+    except (json.JSONDecodeError, UnicodeError, OSError) as error:
+        raise ValueError("SATURN alarm storage could not be read; no alarms were changed.") from error
 
-    if not isinstance(data, list):
-        data = []
+    if not isinstance(data, list) or any(not isinstance(alarm, dict) for alarm in data):
+        raise ValueError("SATURN alarm storage has an invalid format; no alarms were changed.")
 
     return data
 
@@ -272,6 +273,9 @@ def _parse_alarm_datetime(text):
 def _detect_action(text):
     normalized = str(text).lower()
 
+    if re.match(r"\s*(?:please\s+)?(?:set|create|make|wake me|remind me)\b", normalized):
+        return "set"
+
     if re.search(
         r"\bsnooze\b",
         normalized,
@@ -279,7 +283,7 @@ def _detect_action(text):
         return "snooze"
 
     if re.search(
-        r"\b(?:stop|dismiss|silence)"
+        r"\b(?:stop|dismiss|silence|turn off)"
         r"(?:\s+(?:the\s+|my\s+)?)?"
         r"(?:ringing\s+)?alarms?\b",
         normalized,
@@ -430,11 +434,14 @@ def _parse_snooze_minutes(text):
     normalized = re.sub(
         r"\s+",
         " ",
-        str(text or "").strip().lower(),
+        str(text or "").strip().lower().rstrip(" .!?"),
     )
 
-    match = re.search(
-        r"\bsnooze(?:\s+(?:the\s+)?alarm)?"
+    if re.fullmatch(r"snooze(?:\s+(?:(?:the|my)\s+)?alarm)?", normalized):
+        return DEFAULT_SNOOZE_MINUTES
+
+    match = re.fullmatch(
+        r"snooze(?:\s+(?:(?:the|my)\s+)?alarm)?"
         r"(?:\s+for)?\s+"
         r"(.+?)\s*"
         r"(minutes?|mins?|hours?|hrs?)\b",
@@ -442,7 +449,7 @@ def _parse_snooze_minutes(text):
     )
 
     if not match:
-        return DEFAULT_SNOOZE_MINUTES
+        return None
 
     amount = _parse_spoken_number(
         match.group(1)
@@ -523,11 +530,13 @@ def _linux_alarm_command(tone_path=None):
         return [
             "aplay",
             "--quiet",
+            *alsa_device_arguments(),
             tone_path,
         ]
 
     return [
         "speaker-test",
+        *alsa_device_arguments(),
         "-t",
         "sine",
         "-f",
@@ -549,9 +558,9 @@ def _active_alarms(alarms):
 
 def _parse_iso(value):
     try:
-        return datetime.fromisoformat(
-            value
-        )
+        parsed = datetime.fromisoformat(value)
+        # Older manually written records may be naive local times.
+        return parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=ZoneInfo(DEFAULT_TIMEZONE))
     except (
         TypeError,
         ValueError,
@@ -578,27 +587,17 @@ def _find_alarm_to_cancel(text, alarms):
     )
 
     if requested is not None:
-        requested_clock = (
-            requested.hour,
-            requested.minute,
-        )
-
+        requested_clock = (requested.hour, requested.minute)
+        matches = []
         for alarm in active:
-            alarm_dt = _parse_iso(
-                alarm.get(
-                    "trigger_at"
-                )
-            )
+            alarm_dt = _parse_iso(alarm.get("trigger_at"))
+            if alarm_dt is not None and (alarm_dt.hour, alarm_dt.minute) == requested_clock:
+                matches.append(alarm)
+        return matches[0] if len(matches) == 1 else None
 
-            if (
-                alarm_dt is not None
-                and (
-                    alarm_dt.hour,
-                    alarm_dt.minute,
-                ) == requested_clock
-            ):
-                return alarm
-
+    # A stated but invalid clock time cannot mean "the only alarm".
+    if re.search(r"\d|\b(?:am|pm|a\.m\.|p\.m\.)\b", str(text), re.I):
+        return None
     if len(active) == 1:
         return active[0]
 
@@ -623,6 +622,14 @@ def handle_alarm_query(text):
     action = _detect_action(
         text
     )
+
+    if action == "stop":
+        stopped = stop_alarm_playback()
+        return {
+            "success": True, "action": action, "stopped": stopped,
+            "response": "Alarm stopped." if stopped else "No alarm is currently ringing.",
+            "error": None,
+        }
 
     alarms = _load_alarms()
 
@@ -674,7 +681,7 @@ def handle_alarm_query(text):
             }
 
         if source_alarm.get("snoozed_to_alarm_id"):
-            stop_alarm_playback()
+            stop_alarm_playback(expected_alarm_ids=[source_alarm_id])
 
             return {
                 "success": False,
@@ -700,16 +707,6 @@ def handle_alarm_query(text):
                     "1 and 120 minutes."
                 ),
                 "error": "Invalid snooze duration.",
-            }
-
-        stopped = stop_alarm_playback()
-
-        if not stopped:
-            return {
-                "success": False,
-                "action": action,
-                "response": "No alarm is currently ringing.",
-                "error": "Playback ended before snooze.",
             }
 
         trigger_at = _now() + timedelta(
@@ -753,9 +750,16 @@ def handle_alarm_query(text):
             snoozed_alarm
         )
 
-        _save_alarms(
-            alarms
+        stopped = stop_alarm_playback(
+            expected_alarm_ids=[source_alarm_id],
+            before_stop=lambda: _save_alarms(alarms),
         )
+        if not stopped:
+            return {
+                "success": False, "action": action,
+                "response": "The ringing alarm changed or ended before snooze.",
+                "error": "Playback ended or changed before snooze.",
+            }
 
         return {
             "success": True,
@@ -766,25 +770,6 @@ def handle_alarm_query(text):
             "response": (
                 f"Alarm snoozed for {minutes} "
                 f"{'minute' if minutes == 1 else 'minutes'}."
-            ),
-            "error": None,
-        }
-
-    # --------------------------------------------------------
-    # STOP CURRENTLY RINGING ALARM
-    # --------------------------------------------------------
-
-    if action == "stop":
-        stopped = stop_alarm_playback()
-
-        return {
-            "success": True,
-            "action": action,
-            "stopped": stopped,
-            "response": (
-                "Alarm stopped."
-                if stopped
-                else "No alarm is currently ringing."
             ),
             "error": None,
         }
@@ -1231,6 +1216,11 @@ def play_alarm_sound(
         else None
     )
 
+    if tone and tone_path is None:
+        default_tone = resolve_default_alarm_tone()
+        tone_path = default_tone["path"] if default_tone else None
+        print("SATURN custom alarm tone missing; using fallback.")
+
     playback_generation = (
         begin_alarm_playback(
             alarm_id=alarm_id,
@@ -1248,11 +1238,6 @@ def play_alarm_sound(
         if not refresh_alarm_playback(
             playback_generation,
             alarm_id=alarm_id,
-        ):
-            return False
-
-        if should_stop_alarm_playback(
-            playback_generation
         ):
             return False
 
@@ -1328,8 +1313,11 @@ def play_alarm_sound(
             return True
 
         if sys.platform.startswith("linux"):
+            preferred_tone = tone_path
             while playback_should_continue():
                 process = None
+                failed = False
+                interrupted = False
 
                 try:
                     process = subprocess.Popen(
@@ -1352,6 +1340,7 @@ def play_alarm_sound(
 
                     while process.poll() is None:
                         if not playback_should_continue():
+                            interrupted = True
                             _stop_linux_sound_process(
                                 process
                             )
@@ -1362,6 +1351,7 @@ def play_alarm_sound(
                             and time.monotonic()
                             >= process_deadline
                         ):
+                            interrupted = True
                             _stop_linux_sound_process(
                                 process
                             )
@@ -1370,8 +1360,13 @@ def play_alarm_sound(
                         time.sleep(
                             0.05
                         )
-
+                    # A missing/invalid WAV or disconnected output may make
+                    # aplay exit immediately. Try the installed default,
+                    # then the platform beep instead of repeating bad audio.
+                    if not interrupted and process.poll() not in (None, 0) and playback_should_continue():
+                        failed = True
                 except OSError:
+                    failed = True
                     print(
                         "\a",
                         end="",
@@ -1386,10 +1381,20 @@ def play_alarm_sound(
                             process
                         )
 
+                if failed and tone_path:
+                    default_tone = resolve_default_alarm_tone()
+                    fallback = default_tone["path"] if default_tone else None
+                    tone_path = fallback if fallback != tone_path and tone_path == preferred_tone else None
+                    # Try fallback before counting an attempted repetition.
+                    continue
+                if failed:
+                    print("SATURN alarm output unavailable; retrying the configured device.")
+                    print("\a", end="", flush=True)
+                    tone_path = preferred_tone
                 completed_repetitions += 1
 
                 pause_deadline = (
-                    time.monotonic() + 0.15
+                    time.monotonic() + (2 if failed else 0.15)
                 )
 
                 while (
@@ -1434,6 +1439,7 @@ def play_alarm_sound(
     finally:
         finish_alarm_playback(
             alarm_id=alarm_id,
+            playback_generation=playback_generation,
             requires_dismissal=(
                 resolved_mode
                 == UNTIL_DISMISSED_MODE

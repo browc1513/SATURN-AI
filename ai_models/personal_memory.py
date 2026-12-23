@@ -208,6 +208,10 @@ class PersonalMemoryStore:
 
         with self._lock:
             with self._connection() as connection:
+                # Acquire SQLite's write reservation before reading. Separate
+                # API and voice processes can otherwise both observe "missing"
+                # and race to insert the same normalized memory.
+                connection.execute("BEGIN IMMEDIATE")
                 existing = connection.execute(
                     """
                     SELECT *
