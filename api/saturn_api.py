@@ -4,6 +4,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
+from api.eisenhower_api import router as eisenhower_router
 from assistant_tools.alarm_tones import (
     DEFAULT_ALARM_TONE_NAME,
     list_alarm_tones,
@@ -19,6 +20,9 @@ app = FastAPI(
     description="Local API for the S.A.T.U.R.N. assistant.",
     version="0.4.0",
 )
+
+app.include_router(eisenhower_router)
+
 
 # The API may create, view, and cancel alarms, but it must not
 # own alarm firing. The voice/runtime SATURN process owns the

@@ -64,6 +64,7 @@ function hideAllViews() {
     listsView.classList.add("hidden");
     alarmsView.classList.add("hidden");
     chatView.classList.add("hidden");
+    document.getElementById("matrix-view").classList.add("hidden");
 }
 
 
